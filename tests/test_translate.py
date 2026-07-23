@@ -707,6 +707,33 @@ class TestProcessFolder:
         html = (tmp_path / f"{tmp_path.name}.html").read_text()
         assert "Hello world" in html
 
+    def test_process_folder_html_contains_visibility_toggle(self, tmp_path):
+        from loctran.translate import process_folder
+
+        slides = [
+            {
+                "slide_num": 1,
+                "image_path": None,
+                "segments": [{"text": "Hello world", "bbox": [0, 0, 100, 20]}],
+            }
+        ]
+        self._write_input_data(tmp_path, slides)
+        mock_client = MagicMock()
+        mock_client.chat.return_value = {
+            "message": {"content": '[{"id":0,"translation":"Bonjour monde"}]'}
+        }
+        with (
+            patch("loctran.translate.check_ollama_connection", return_value=True),
+            patch("loctran.translate._get_translate_client", return_value=mock_client),
+            patch("loctran.translate.time.sleep"),
+        ):
+            process_folder(tmp_path, "French", "qwen2.5:7b")
+        html = (tmp_path / f"{tmp_path.name}.html").read_text()
+        assert "box.style.visibility = 'hidden';" in html
+        assert "box.style.visibility = '';" in html
+        assert ".translated-box { visibility: hidden" not in html
+        assert ".translated-box { opacity: 0" not in html
+
 
 # ------------------------------------------------------------------
 # render.py: _sample_bg coverage
