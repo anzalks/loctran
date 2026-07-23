@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import logging
 import multiprocessing
@@ -489,7 +490,11 @@ def process_individual_segment(
 
 
 def merge_words(
-    word_list: "list[dict[str, Any]]", sx: float, sy: float, img_h: float
+    word_list: "list[dict[str, Any]]",
+    sx: float,
+    sy: float,
+    img_h: float,
+    page_chars: "list[tuple[float, float, float, float, float]] | None" = None,
 ) -> "dict[str, Any]":
     tops = sorted([w["top"] for w in word_list])
     heights = sorted([w["height"] for w in word_list])
@@ -526,14 +531,35 @@ def merge_words(
     if med_char_w is not None:
         seg["char_width"] = med_char_w
 
-    font_px_cands = [
-        w["size"] * sy for w in word_list if w.get("size") is not None and w["size"] > 0
-    ]
-    if font_px_cands:
-        font_px_cands.sort()
-        med_font_px = font_px_cands[len(font_px_cands) // 2]
-        if 4.0 <= med_font_px <= 0.5 * img_h:
-            seg["font_px"] = med_font_px
+    if page_chars is not None:
+        # Extract tops for bisect
+        char_tops = [c[2] for c in page_chars]
+        start_idx = bisect.bisect_left(char_tops, real_top)
+        end_idx = bisect.bisect_right(char_tops, real_bottom)
+
+        font_px_cands = []
+        for c in page_chars[start_idx:end_idx]:
+            cx = (c[0] + c[1]) / 2.0
+            cy = (c[2] + c[3]) / 2.0
+            if x0 <= cx <= x1 and real_top <= cy <= real_bottom:
+                font_px_cands.append(c[4] * sy)
+
+        if font_px_cands:
+            font_px_cands.sort()
+            med_font_px = font_px_cands[len(font_px_cands) // 2]
+            if 4.0 <= med_font_px <= 0.5 * img_h:
+                seg["font_px"] = med_font_px
+    else:
+        font_px_cands = [
+            w["size"] * sy
+            for w in word_list
+            if w.get("size") is not None and w["size"] > 0
+        ]
+        if font_px_cands:
+            font_px_cands.sort()
+            med_font_px = font_px_cands[len(font_px_cands) // 2]
+            if 4.0 <= med_font_px <= 0.5 * img_h:
+                seg["font_px"] = med_font_px
 
     return seg
 
@@ -816,10 +842,10 @@ def get_segments_hybrid(
                 sorted_line_by_top = sorted(line, key=lambda lw: lw["top"])
                 mid_lw = sorted_line_by_top[len(line) // 2]
                 l_cy = mid_lw["top"] + mid_lw["height"] / 2
-                
+
                 sorted_line_by_h = sorted(line, key=lambda lw: lw["height"])
                 l_h = sorted_line_by_h[len(line) // 2]["height"]
-                
+
                 if abs(w_cy - l_cy) < l_h * 0.5:
                     line.append(w)
                     line.sort(key=lambda lw: lw["left"])
@@ -962,7 +988,14 @@ def process_page(
                         scale_x = img_w / pdf_w
                         scale_y = img_h / pdf_h
 
-                        words = page.extract_words(extra_attrs=["size", "fontname"])
+                        page_chars = [
+                            (c["x0"], c["x1"], c["top"], c["bottom"], float(c["size"]))
+                            for c in page.chars
+                            if c.get("size") and c["size"] > 0
+                        ]
+                        page_chars.sort(key=lambda c: c[2])
+
+                        words = page.extract_words()
                         segments: list[dict[str, Any]] = []
                         words.sort(key=lambda w: (w["top"], w["x0"]))
 
@@ -1011,14 +1044,24 @@ def process_page(
                                 if gap > gap_threshold:
                                     segments.append(
                                         merge_words(
-                                            current_chunk, scale_x, scale_y, img_h
+                                            current_chunk,
+                                            scale_x,
+                                            scale_y,
+                                            img_h,
+                                            page_chars,
                                         )
                                     )
                                     current_chunk = []
                                 current_chunk.append(line[idx])
                             if current_chunk:
                                 segments.append(
-                                    merge_words(current_chunk, scale_x, scale_y, img_h)
+                                    merge_words(
+                                        current_chunk,
+                                        scale_x,
+                                        scale_y,
+                                        img_h,
+                                        page_chars,
+                                    )
                                 )
 
                         # F1.7: check coverage; supplement with OCR when sparse

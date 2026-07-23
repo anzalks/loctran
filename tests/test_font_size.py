@@ -3,91 +3,127 @@ from loctran.extract import merge_words
 
 def test_merge_words_font_size():
     word_list = [
-        {
-            "text": "Hello",
-            "x0": 10,
-            "x1": 50,
-            "top": 10,
-            "bottom": 20,
-            "height": 10,
-            "size": 12.0,
-        },
-        {
-            "text": "world",
-            "x0": 55,
-            "x1": 100,
-            "top": 10,
-            "bottom": 20,
-            "height": 10,
-            "size": 12.0,
-        },
+        {"text": "Hello", "x0": 10, "x1": 50, "top": 10, "bottom": 20, "height": 10},
+        {"text": "world", "x0": 55, "x1": 100, "top": 10, "bottom": 20, "height": 10},
         # outlier superscript
-        {
-            "text": "1",
-            "x0": 102,
-            "x1": 110,
-            "top": 5,
-            "bottom": 12,
-            "height": 7,
-            "size": 8.0,
-        },
+        {"text": "1", "x0": 102, "x1": 110, "top": 5, "bottom": 12, "height": 7},
     ]
     sx = 2.0
     sy = 2.0
     img_h = 1000.0
 
-    seg = merge_words(word_list, sx, sy, img_h)
+    page_chars = [
+        (10, 50, 10, 20, 12.0),
+        (55, 100, 10, 20, 12.0),
+        (102, 110, 5, 12, 24.0),
+    ]
 
-    # 12.0 * 2.0 = 24.0. The median of [16.0, 24.0, 24.0] is 24.0
+    seg = merge_words(word_list, sx, sy, img_h, page_chars)
+
+    # 12.0 * 2.0 = 24.0. The median of [24.0, 24.0, 48.0] is 24.0
     assert seg["font_px"] == 24.0
 
 
 def test_merge_words_font_size_fallback():
     word_list = [
-        {
-            "text": "Hello",
-            "x0": 10,
-            "x1": 50,
-            "top": 10,
-            "bottom": 20,
-            "height": 10,
-        },  # no size
-        {
-            "text": "world",
-            "x0": 55,
-            "x1": 100,
-            "top": 10,
-            "bottom": 20,
-            "height": 10,
-            "size": -5.0,
-        },  # invalid size
+        {"text": "Hello", "x0": 10, "x1": 50, "top": 10, "bottom": 20, "height": 10},
+        {"text": "world", "x0": 55, "x1": 100, "top": 10, "bottom": 20, "height": 10},
     ]
     sx = 2.0
     sy = 2.0
     img_h = 1000.0
 
-    seg = merge_words(word_list, sx, sy, img_h)
+    page_chars = [(200, 250, 200, 250, 12.0)]
+    seg = merge_words(word_list, sx, sy, img_h, page_chars)
     assert "font_px" not in seg
 
 
 def test_merge_words_font_size_out_of_bounds():
     word_list = [
-        {
-            "text": "Huge",
-            "x0": 10,
-            "x1": 50,
-            "top": 10,
-            "bottom": 20,
-            "height": 10,
-            "size": 300.0,
-        },
+        {"text": "Huge", "x0": 10, "x1": 50, "top": 10, "bottom": 20, "height": 10},
     ]
     sx = 2.0
     sy = 2.0
     img_h = 1000.0
-    # 300 * 2 = 600, which is > 0.5 * 1000 (500)
-    seg = merge_words(word_list, sx, sy, img_h)
+
+    page_chars = [(10, 50, 10, 20, 300.0)]
+    seg = merge_words(word_list, sx, sy, img_h, page_chars)
     assert "font_px" not in seg
+
+
+def test_regression_bug_pdfplumber_extra_attrs(monkeypatch):
+    import loctran.extract as ext
+
+    class MockPage:
+        def __init__(self):
+            self.width = 100
+            self.height = 100
+            self.chars = [
+                {"x0": 10, "x1": 30, "top": 10, "bottom": 20, "size": 12.0},
+                {"x0": 30, "x1": 60, "top": 10, "bottom": 20, "size": 11.98},
+            ]
+            self.called_with_kwargs = None
+
+        def extract_text(self):
+            return "Hello " * 20
+
+        def extract_words(self, **kwargs):
+            self.called_with_kwargs = kwargs
+            return [
+                {
+                    "text": "Hello",
+                    "x0": 10,
+                    "x1": 60,
+                    "top": 10,
+                    "bottom": 20,
+                    "height": 10,
+                }
+            ]
+
+    page_instance = MockPage()
+
+    class MockPdf:
+        def __init__(self):
+            self.pages = [page_instance]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    def mock_get_pdfplumber():
+        class DummyPdfplumber:
+            @staticmethod
+            def open(path):
+                return MockPdf()
+
+        return DummyPdfplumber
+
+    def mock_get_pillow_image():
+        class DummyImage:
+            @staticmethod
+            def open(path):
+                class MockImg:
+                    size = (1000, 1000)
+
+                return MockImg()
+
+        return DummyImage
+
+    monkeypatch.setattr(ext, "_get_pdfplumber", mock_get_pdfplumber)
+    monkeypatch.setattr(ext, "_get_pillow_image", mock_get_pillow_image)
+
+    res = ext.process_page(("test.pdf", "test.jpg", 0, False, False, "glm-ocr"))
+    assert res["segments"]
+
+    assert page_instance.called_with_kwargs == {}
+
+    assert len(res["segments"]) == 1
+    seg = res["segments"][0]
+    assert seg["text"] == "Hello"
+
+    assert abs(seg["font_px"] - 120.0) < 0.1
 
 
 def test_hocr_line_sizes(monkeypatch):
