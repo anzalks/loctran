@@ -81,3 +81,4 @@ htmlcov/
 # IDEs
 .vscode/
 .idea/
+extracted.json
