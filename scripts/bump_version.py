@@ -1,18 +1,35 @@
 #!/usr/bin/env python3
-"""Bump package version, commit, tag, and push in one non-interactive flow."""
+"""Bump package version, commit, tag, and push in one non-interactive flow.
+
+Usage:
+    python scripts/bump_version.py 0.1.7
+
+The script:
+  1. Validates the version string and that it is greater than the current one.
+  2. Runs preflight checks: clean tree, right branch, not behind origin,
+     tag doesn't already exist, CHANGELOG has a section for the new version,
+     then lint / format / mypy / tests / build validation.
+  3. Updates pyproject.toml and version references in README/docs.
+     (loctran/__init__.py needs no edit — since 0.1.6 the version is
+     single-sourced from package metadata.)
+  4. Commits, pushes, tags vX.Y.Z, and pushes the tag — which triggers the
+     release pipeline in CI.
+"""
 
 from __future__ import annotations
 
 import argparse
 import re
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
-
 
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?(?:\.dev\d+)?$")
 PYPROJECT_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', flags=re.MULTILINE)
-INIT_VERSION_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"', flags=re.MULTILINE)
-DOCTOR_SAMPLE_RE = re.compile(r"loctran-doctor v\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")
+DOCTOR_SAMPLE_RE = re.compile(
+    r"loctran-doctor v\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?(?:\.dev\d+)?"
+)
 
 
 def run(cmd: list[str], cwd: Path, capture: bool = False) -> str:
@@ -32,20 +49,37 @@ def write_text(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def update_single_match(
-    path: Path, pattern: re.Pattern[str], replacement: str
-) -> tuple[bool, str | None]:
-    """Replace one pattern match in a file and return (changed, previous_value)."""
-    content = read_text(path)
-    match = pattern.search(content)
+def _version_sort_key(version: str) -> tuple:
+    """Comparable key for validated version strings (PEP 440 subset)."""
+    try:
+        from packaging.version import Version
+
+        return (Version(version),)
+    except ImportError:
+        m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?(?:\.dev(\d+))?$", version)
+        assert m is not None  # guaranteed by VERSION_RE
+        major, minor, patch = int(m[1]), int(m[2]), int(m[3])
+        # A final release sorts after any of its pre-releases
+        pre_rank = {"a": 0, "b": 1, "rc": 2, None: 3}[m[4]]
+        pre_num = int(m[5]) if m[5] else 0
+        dev_rank = 0 if m[6] else 1
+        dev_num = int(m[6]) if m[6] else 0
+        return (major, minor, patch, pre_rank, pre_num, dev_rank, dev_num)
+
+
+def get_current_version(pyproject_path: Path) -> str:
+    match = PYPROJECT_VERSION_RE.search(read_text(pyproject_path))
     if not match:
-        raise RuntimeError(f"Expected version field not found in {path}")
-    previous = match.group(1)
-    updated = pattern.sub(replacement, content, count=1)
-    changed = updated != content
-    if changed:
-        write_text(path, updated)
-    return changed, previous
+        raise RuntimeError(f"Version field not found in {pyproject_path}")
+    return match.group(1)
+
+
+def update_pyproject(pyproject_path: Path, new_version: str) -> None:
+    content = read_text(pyproject_path)
+    updated = PYPROJECT_VERSION_RE.sub(f'version = "{new_version}"', content, count=1)
+    if updated == content:
+        raise RuntimeError("pyproject.toml version did not change")
+    write_text(pyproject_path, updated)
 
 
 def update_docs(repo_root: Path, old_version: str, new_version: str) -> list[Path]:
@@ -73,8 +107,26 @@ def update_docs(repo_root: Path, old_version: str, new_version: str) -> list[Pat
     return changed_files
 
 
-def preflight_checks(repo_root: Path, branch: str) -> None:
-    """Abort early if the tree is dirty, on the wrong branch, or tests fail."""
+def check_changelog(repo_root: Path, new_version: str) -> Path:
+    """Require a CHANGELOG section for the new version before releasing."""
+    changelog = repo_root / "CHANGELOG.md"
+    if not changelog.exists():
+        raise RuntimeError("CHANGELOG.md not found")
+    content = read_text(changelog)
+    header_re = re.compile(
+        r"^##\s*\[?" + re.escape(new_version) + r"\]?\b", flags=re.MULTILINE
+    )
+    if not header_re.search(content):
+        raise RuntimeError(
+            f"CHANGELOG.md has no '## {new_version}' section. "
+            f"Add release notes for {new_version} first, commit, then re-run."
+        )
+    return changelog
+
+
+def preflight_checks(repo_root: Path, branch: str, tag_name: str) -> None:
+    """Abort early on dirty tree, wrong branch, stale branch, existing tag,
+    or failing checks."""
     status = run(["git", "status", "--porcelain"], cwd=repo_root, capture=True)
     if status:
         raise RuntimeError(
@@ -90,24 +142,55 @@ def preflight_checks(repo_root: Path, branch: str) -> None:
             f"Switch branches or pass --branch {current_branch}."
         )
 
+    # Refuse to release from a branch that is behind origin
+    run(["git", "fetch", "origin", branch, "--tags"], cwd=repo_root)
+    behind = run(
+        ["git", "rev-list", "--count", f"HEAD..origin/{branch}"],
+        cwd=repo_root,
+        capture=True,
+    )
+    if behind != "0":
+        raise RuntimeError(
+            f"Branch '{branch}' is {behind} commit(s) behind origin/{branch}. "
+            f"Pull first."
+        )
+
+    # Refuse to reuse an existing tag (local or remote)
+    if run(["git", "tag", "-l", tag_name], cwd=repo_root, capture=True):
+        raise RuntimeError(f"Tag '{tag_name}' already exists. Pick a newer version.")
+    remote_tag = run(
+        ["git", "ls-remote", "--tags", "origin", tag_name],
+        cwd=repo_root,
+        capture=True,
+    )
+    if remote_tag:
+        raise RuntimeError(f"Tag '{tag_name}' already exists on origin.")
+
     print("\n=== Running pre-release checks ===\n")
 
+    py = sys.executable  # always use the interpreter running this script
+
     print("--- Lint ---")
-    run(["ruff", "check", "loctran/"], cwd=repo_root)
-    run(["ruff", "format", "--check", "loctran/"], cwd=repo_root)
+    run([py, "-m", "ruff", "check", "loctran/"], cwd=repo_root)
+    run([py, "-m", "ruff", "format", "--check", "loctran/"], cwd=repo_root)
 
     print("\n--- Type check ---")
-    run(["mypy", "loctran/", "--ignore-missing-imports"], cwd=repo_root)
+    run([py, "-m", "mypy", "loctran/", "--ignore-missing-imports"], cwd=repo_root)
 
     print("\n--- Tests ---")
     run(
-        ["pytest", "--cov=loctran", "--cov-fail-under=85", "-q"],
+        [py, "-m", "pytest", "--cov=loctran", "--cov-fail-under=85", "-q"],
         cwd=repo_root,
     )
 
     print("\n--- Build validation ---")
-    run(["python", "-m", "build"], cwd=repo_root)
-    run(["twine", "check", "dist/*"], cwd=repo_root)
+    # Build into a temp dir so stale artifacts in dist/ can't fail the check
+    with tempfile.TemporaryDirectory(prefix="loctran-build-") as tmp:
+        run([py, "-m", "build", "--outdir", tmp], cwd=repo_root)
+        artifacts = sorted(str(p) for p in Path(tmp).iterdir())
+        if not artifacts:
+            raise RuntimeError("Build produced no artifacts")
+        run([py, "-m", "twine", "check", *artifacts], cwd=repo_root)
 
     print("\n=== All pre-release checks passed ===\n")
 
@@ -116,7 +199,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Bump loctran version and release tag."
     )
-    parser.add_argument("new_version", help="New version, e.g. 0.1.1b8")
+    parser.add_argument("new_version", help="New version, e.g. 0.1.7")
     parser.add_argument(
         "--branch",
         default="main",
@@ -133,49 +216,41 @@ def bump_version(new_version: str, branch: str) -> None:
         )
 
     repo_root = Path(__file__).resolve().parents[1]
-
-    preflight_checks(repo_root, branch)
-
     pyproject_path = repo_root / "pyproject.toml"
-    init_path = repo_root / "loctran" / "__init__.py"
+    tag_name = f"v{new_version}"
 
-    _, current_version = update_single_match(
-        pyproject_path,
-        PYPROJECT_VERSION_RE,
-        f'version = "{new_version}"',
-    )
-    if current_version is None:
-        raise RuntimeError("Could not determine current version from pyproject.toml")
+    current_version = get_current_version(pyproject_path)
+    if _version_sort_key(new_version) <= _version_sort_key(current_version):
+        raise RuntimeError(
+            f"New version {new_version} must be greater than "
+            f"current version {current_version}."
+        )
 
-    update_single_match(
-        init_path,
-        INIT_VERSION_RE,
-        f'__version__ = "{new_version}"',
-    )
+    check_changelog(repo_root, new_version)
+    preflight_checks(repo_root, branch, tag_name)
+
+    update_pyproject(pyproject_path, new_version)
     changed_docs = update_docs(repo_root, current_version, new_version)
 
-    files_to_stage = [
-        pyproject_path,
-        init_path,
-        *changed_docs,
-    ]
-    files_to_stage = sorted(set(files_to_stage))
-
-    if not files_to_stage:
-        raise RuntimeError("No files changed. Aborting release bump.")
+    # NOTE: loctran/__init__.py is intentionally not touched — it reads the
+    # version from installed package metadata (importlib.metadata).
+    files_to_stage = sorted({pyproject_path, *changed_docs})
 
     run(
-        ["git", "add", *[str(path.relative_to(repo_root)) for path in files_to_stage]],
+        ["git", "add", *[str(p.relative_to(repo_root)) for p in files_to_stage]],
         cwd=repo_root,
     )
-    run(["git", "commit", "-m", f"chore: bump version to {new_version}"], cwd=repo_root)
+    run(
+        ["git", "commit", "-m", f"chore: bump version to {new_version}"],
+        cwd=repo_root,
+    )
 
-    tag_name = f"v{new_version}"
     run(["git", "push", "origin", branch], cwd=repo_root)
     run(["git", "tag", tag_name], cwd=repo_root)
     run(["git", "push", "origin", tag_name], cwd=repo_root)
 
     print(f"Version bump complete: {current_version} -> {new_version}")
+    print(f"Tag {tag_name} pushed — the CI release pipeline will take it from here.")
 
 
 def main() -> int:
