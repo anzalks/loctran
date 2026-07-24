@@ -46,6 +46,8 @@ def _sample_bg(
                 (max(0, x0 - m), max(0, y0 - m), min(iw, x1 + m), min(ih, y1 + m))
             )
             pix = region.load()
+            if pix is None:
+                return "white", "#1a1a2e"
             rw, rh = region.size
             # Sample only the outer perimeter to avoid text pixels
             edge_pixels = []
@@ -56,10 +58,11 @@ def _sample_bg(
         if not edge_pixels:
             return "white", "#1a1a2e"
         from collections import Counter
+        from typing import cast
 
         # The background should be the most common color on the edges
         most_common = Counter(edge_pixels).most_common(1)[0][0]
-        r, g, b = most_common
+        r, g, b = cast("tuple[int, int, int]", most_common)
         luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255
         text_css = "#000" if luminance > 0.5 else "#fff"
         return f"rgb({r},{g},{b})", text_css

@@ -512,9 +512,7 @@ def _group_segments_into_paragraphs(
     # unrelated paragraphs into one block.
     raw_heights = [
         h
-        for h in (
-            (s.get("min_word_height") or s["bbox"][3]) for s in sorted_segs
-        )
+        for h in ((s.get("min_word_height") or s["bbox"][3]) for s in sorted_segs)
         if h > 0
     ]
     if raw_heights:

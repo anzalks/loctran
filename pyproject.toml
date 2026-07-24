@@ -63,6 +63,11 @@ dev = [
   "Pillow",
 ]
 
+# Pin lint rules explicitly so ruff upgrades (which expand the default rule
+# set, e.g. 0.16.0) cannot break CI without a deliberate config change.
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
 [project.scripts]
 loctran = "loctran.cli:cli_entry"
 loctran-doctor = "loctran.diagnostics:run_doctor"
