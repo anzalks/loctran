@@ -144,9 +144,13 @@ def get_overlay_html(
 
         if s.get("font_px") is not None and width > 0:
             font_cqw = (s["font_px"] / width) * 100
-            # Cap the vertical box height to 1.5x the exact font height
+            # Cap the vertical box height to 1.5x the exact font height —
+            # but only for single-line boxes. Multi-line paragraph boxes are
+            # legitimately taller than one line and must keep their height.
+            line_h_px = s.get("min_word_height") or s["font_px"]
+            is_single_line = bbox[3] <= 2.0 * line_h_px
             expected_h_p = (s["font_px"] * 1.5 / height) * 100
-            if height_p > expected_h_p:
+            if is_single_line and height_p > expected_h_p:
                 diff = height_p - expected_h_p
                 top_p += diff / 2
                 height_p = expected_h_p

@@ -367,7 +367,9 @@ def _merge_paragraph_segments(
         a_bottom = a["bbox"][1] + a["bbox"][3]
         gap = b["bbox"][1] - a_bottom
         avg_h = (ha + hb) / 2
-        if gap > avg_h * 1.5 or gap < -avg_h * 0.3:
+        # 0.9x line height: merges wrapped lines (~0.2-0.5x gaps) but keeps
+        # separate paragraphs (~1.5x gaps) apart
+        if gap > avg_h * 0.9 or gap < -avg_h * 0.3:
             return False
         a_left, a_right = a["bbox"][0], a["bbox"][0] + a["bbox"][2]
         b_left, b_right = b["bbox"][0], b["bbox"][0] + b["bbox"][2]
@@ -395,6 +397,11 @@ def _merge_paragraph_segments(
             merged["char_width"] = (cw_a + cw_b) / 2
         elif cw_a or cw_b:
             merged["char_width"] = cw_a or cw_b
+        fp_a, fp_b = a.get("font_px"), b.get("font_px")
+        if fp_a and fp_b:
+            merged["font_px"] = (fp_a + fp_b) / 2
+        elif fp_a or fp_b:
+            merged["font_px"] = fp_a or fp_b
         if a.get("ai_ocr_fallback") or b.get("ai_ocr_fallback"):
             merged["ai_ocr_fallback"] = True
         return merged
@@ -670,20 +677,35 @@ def get_segments_hybrid(
             img_obj, lang=lang, output_type=pytesseract.Output.DICT
         )
 
+    def _count_words(d: dict[str, Any]) -> int:
+        return sum(
+            1
+            for idx in range(len(d["text"]))
+            if int(d["conf"][idx]) > 0 and d["text"][idx].strip()
+        )
+
     try:
         img = pil_image.open(image_path)
 
-        # F1.3: preprocessing (adaptive threshold) when OpenCV available
-        img_proc = _preprocess_image(img)
-
-        data_normal = get_raw_data(img_proc)
+        # F1.3: Tesseract reads clean high-DPI renders best from the raw
+        # bitmap — adaptive thresholding mangles anti-aliased glyphs and
+        # garbles text/boxes.  Only fall back to preprocessing when the
+        # raw pass finds few words (low-contrast scans).
+        use_preproc = False
+        img_proc = img
+        data_normal = get_raw_data(img)
+        normal_word_count = _count_words(data_normal)
+        if normal_word_count < 10:
+            proc = _preprocess_image(img)
+            if proc is not img:
+                data_proc = get_raw_data(proc)
+                if _count_words(data_proc) > normal_word_count:
+                    use_preproc = True
+                    img_proc = proc
+                    data_normal = data_proc
+                    normal_word_count = _count_words(data_normal)
 
         # F1.20: detect and correct page rotation when very few words found
-        normal_word_count = sum(
-            1
-            for idx in range(len(data_normal["text"]))
-            if int(data_normal["conf"][idx]) > 0 and data_normal["text"][idx].strip()
-        )
         if normal_word_count < 10:
             try:
                 osd = pytesseract.image_to_osd(
@@ -696,14 +718,9 @@ def get_segments_hybrid(
                     )
 
                     img = img.rotate(-angle, expand=True)
-                    img_proc = _preprocess_image(img)
+                    img_proc = _preprocess_image(img) if use_preproc else img
                     data_normal = get_raw_data(img_proc)
-                    normal_word_count = sum(
-                        1
-                        for idx in range(len(data_normal["text"]))
-                        if int(data_normal["conf"][idx]) > 0
-                        and data_normal["text"][idx].strip()
-                    )
+                    normal_word_count = _count_words(data_normal)
             except Exception:
                 pass
 
@@ -755,7 +772,9 @@ def get_segments_hybrid(
             from PIL import ImageOps
 
             img_inverted = ImageOps.invert(img.convert("RGB"))
-            img_inv_proc = _preprocess_image(img_inverted)
+            img_inv_proc = (
+                _preprocess_image(img_inverted) if use_preproc else img_inverted
+            )
             data_inverted = get_raw_data(img_inv_proc)
             # F1.8: accept inverted-only words only with conf >= 60
             process_data(data_inverted, "inverted", min_conf=60)

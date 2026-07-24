@@ -628,6 +628,7 @@ class TestGetSegmentsHybridBranches:
             patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
             patch.object(ext, "_get_pillow_image", return_value=Image),
             patch.object(ext, "_get_tesseract_langs", return_value={"eng", "fra"}),
+            patch.object(ext, "_preprocess_image", side_effect=lambda im: im),
         ):
             segs = ext.get_segments_hybrid(ip, source_lang="fr")
 
@@ -676,6 +677,7 @@ class TestGetSegmentsHybridBranches:
         with (
             patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
             patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch.object(ext, "_preprocess_image", side_effect=lambda im: im),
         ):
             segs = ext.get_segments_hybrid(ip, use_ai=False)
 
@@ -864,6 +866,7 @@ class TestGetSegmentsHybridBranches:
         with (
             patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
             patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch.object(ext, "_preprocess_image", side_effect=lambda im: im),
         ):
             segs = ext.get_segments_hybrid(ip, use_ai=False)
 

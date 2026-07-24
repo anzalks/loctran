@@ -374,6 +374,7 @@ class TestColumnGapSplitsSegments:
             patch(
                 "loctran.extract.process_individual_segment", side_effect=_fake_process
             ),
+            patch("loctran.extract._preprocess_image", side_effect=lambda im: im),
             patch("PIL.Image.open", return_value=fake_img),
         ):
             segs = ext.get_segments_hybrid("dummy.jpg", use_ai=False)
@@ -640,6 +641,7 @@ class TestHybridAndProcessPageCoverage:
                 return_value=fake_tesseract,
             ),
             patch("loctran.extract._get_pillow_image", return_value=Image),
+            patch("loctran.extract._preprocess_image", side_effect=lambda im: im),
         ):
             segments = ext.get_segments_hybrid(str(image_path), use_ai=False)
 

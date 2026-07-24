@@ -182,6 +182,62 @@ def test_renderer_exact_size():
     assert "font-size: 2.0000cqw;" in html
 
 
+def test_paragraph_merge_preserves_font_px():
+    import loctran.extract as ext
+
+    segs = [
+        {
+            "text": "Line one",
+            "bbox": [10, 10, 200, 20],
+            "min_word_height": 20,
+            "font_px": 22.0,
+        },
+        {
+            "text": "Line two",
+            "bbox": [10, 32, 200, 20],
+            "min_word_height": 20,
+            "font_px": 24.0,
+        },
+    ]
+    result = ext._merge_paragraph_segments(segs)
+    assert len(result) == 1
+    assert result[0]["font_px"] == 23.0
+
+
+def test_renderer_single_line_box_capped():
+    import loctran.render as rnd
+
+    # Single line (bbox height ~ min_word_height) but box is far taller
+    # than the font: cap to 1.5x font height and re-center.
+    seg = {
+        "text": "Hello",
+        "bbox": [10, 10, 200, 100],
+        "min_word_height": 90,
+        "font_px": 20.0,
+    }
+    html = rnd.get_overlay_html(1000, 1000, "img.jpg", [seg])
+    # 20.0 * 1.5 / 1000 * 100 = 3.0% height
+    assert "height: 3.0000%;" in html
+
+
+def test_renderer_multiline_box_not_crushed():
+    import loctran.render as rnd
+
+    # Five-line paragraph: bbox height (100) >> line height (20).
+    # The box must keep its full height, not be crushed to 1.5x font.
+    seg = {
+        "text": "A longer paragraph spanning several lines of text",
+        "bbox": [10, 10, 200, 100],
+        "min_word_height": 20,
+        "font_px": 20.0,
+    }
+    html = rnd.get_overlay_html(1000, 1000, "img.jpg", [seg])
+    assert "height: 10.0000%;" in html
+    assert "top: 1.0000%;" in html
+    # Font size still matches the source exactly
+    assert "font-size: 2.0000cqw;" in html
+
+
 def test_renderer_fallback_size():
     import loctran.render as rnd
 
