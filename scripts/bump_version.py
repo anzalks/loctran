@@ -199,64 +199,97 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Bump loctran version and release tag."
     )
-    parser.add_argument("new_version", help="New version, e.g. 0.1.7")
+    parser.add_argument(
+        "new_version",
+        nargs="?",
+        default=None,
+        help="New version, e.g. 0.1.7 (omit with --release-current)",
+    )
+    parser.add_argument(
+        "--release-current",
+        action="store_true",
+        help=(
+            "Tag and release the version already in pyproject.toml "
+            "without bumping anything"
+        ),
+    )
     parser.add_argument(
         "--branch",
         default="main",
         help="Branch to push after commit (default: main)",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.release_current and args.new_version:
+        parser.error("Pass either a new version or --release-current, not both.")
+    if not args.release_current and not args.new_version:
+        parser.error("Pass a new version, or --release-current to tag as-is.")
+    return args
 
 
-def bump_version(new_version: str, branch: str) -> None:
-    if not VERSION_RE.fullmatch(new_version):
-        raise ValueError(
-            f"Invalid version format '{new_version}'. "
-            f"Expected like 0.1.2, 0.1.2a1, 0.1.2b1, or 0.1.2rc1"
-        )
-
+def bump_version(
+    new_version: str | None, branch: str, release_current: bool = False
+) -> None:
     repo_root = Path(__file__).resolve().parents[1]
     pyproject_path = repo_root / "pyproject.toml"
-    tag_name = f"v{new_version}"
-
     current_version = get_current_version(pyproject_path)
-    if _version_sort_key(new_version) <= _version_sort_key(current_version):
-        raise RuntimeError(
-            f"New version {new_version} must be greater than "
-            f"current version {current_version}."
-        )
+
+    if release_current:
+        new_version = current_version
+    else:
+        assert new_version is not None  # enforced by parse_args
+        if not VERSION_RE.fullmatch(new_version):
+            raise ValueError(
+                f"Invalid version format '{new_version}'. "
+                f"Expected like 0.1.2, 0.1.2a1, 0.1.2b1, or 0.1.2rc1"
+            )
+        if _version_sort_key(new_version) <= _version_sort_key(current_version):
+            raise RuntimeError(
+                f"New version {new_version} must be greater than "
+                f"current version {current_version}. "
+                f"To tag the current version as-is, use --release-current."
+            )
+
+    tag_name = f"v{new_version}"
 
     check_changelog(repo_root, new_version)
     preflight_checks(repo_root, branch, tag_name)
 
-    update_pyproject(pyproject_path, new_version)
-    changed_docs = update_docs(repo_root, current_version, new_version)
+    if not release_current:
+        update_pyproject(pyproject_path, new_version)
+        changed_docs = update_docs(repo_root, current_version, new_version)
 
-    # NOTE: loctran/__init__.py is intentionally not touched — it reads the
-    # version from installed package metadata (importlib.metadata).
-    files_to_stage = sorted({pyproject_path, *changed_docs})
+        # NOTE: loctran/__init__.py is intentionally not touched — it reads
+        # the version from installed package metadata (importlib.metadata).
+        files_to_stage = sorted({pyproject_path, *changed_docs})
 
-    run(
-        ["git", "add", *[str(p.relative_to(repo_root)) for p in files_to_stage]],
-        cwd=repo_root,
-    )
-    run(
-        ["git", "commit", "-m", f"chore: bump version to {new_version}"],
-        cwd=repo_root,
-    )
+        run(
+            [
+                "git",
+                "add",
+                *[str(p.relative_to(repo_root)) for p in files_to_stage],
+            ],
+            cwd=repo_root,
+        )
+        run(
+            ["git", "commit", "-m", f"chore: bump version to {new_version}"],
+            cwd=repo_root,
+        )
 
     run(["git", "push", "origin", branch], cwd=repo_root)
     run(["git", "tag", tag_name], cwd=repo_root)
     run(["git", "push", "origin", tag_name], cwd=repo_root)
 
-    print(f"Version bump complete: {current_version} -> {new_version}")
+    if release_current:
+        print(f"Tagged current version {new_version} without bumping.")
+    else:
+        print(f"Version bump complete: {current_version} -> {new_version}")
     print(f"Tag {tag_name} pushed — the CI release pipeline will take it from here.")
 
 
 def main() -> int:
     args = parse_args()
     try:
-        bump_version(args.new_version, args.branch)
+        bump_version(args.new_version, args.branch, args.release_current)
     except subprocess.CalledProcessError as err:
         print(f"Command failed with exit code {err.returncode}")
         return err.returncode

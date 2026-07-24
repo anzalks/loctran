@@ -3,17 +3,27 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/) and this project adheres to Semantic Versioning where practical.
 
-## 0.1.6
+## [0.1.6] - 2026-07-24
 
+### Fixed
+- **Overlay font sizes now match the source**: exact per-segment font sizes (`font_px`) survive paragraph merging; multi-line paragraph boxes are no longer collapsed to 1.5 line heights; client-side font fitting measures the real DOM layout (`scrollWidth`/`scrollHeight`) instead of a canvas approximation, keeps the source-derived size whenever the translation fits, and refits on window resize.
+- **OCR quality**: Tesseract now reads the raw rasterized image first — adaptive-threshold preprocessing garbled clean high-DPI pages and is now only a fallback for low-contrast scans.
+- **Paragraph layout**: merge threshold tightened to 0.9× line height so separate paragraphs stay apart; translation block grouping uses line height instead of bbox height, keeping each translated paragraph in its own box.
 - fix Pillow getdata deprecation
-- single-source the version
+- validate LLM translations, repair dropped batch items, remove unsafe positional shifting, pass decoration segments through untouched.
+- fix word fragmentation from extra_attrs that displaced overlay boxes (sizes now sourced from page.chars).
+
+### Added
 - add python 3.13 support
 - ship py.typed
 - add repo hygiene files
 - add real-tesseract integration job in ci
 - raise the coverage gate
-- validate LLM translations, repair dropped batch items, remove unsafe positional shifting, pass decoration segments through untouched.
-- fix word fragmentation from extra_attrs that displaced overlay boxes (sizes now sourced from page.chars).
+- single-source the version
+
+### Infrastructure
+- CI: pin ruff version and lint rule selection so linter upgrades can't break CI silently; fix mypy errors surfaced by newer Pillow type stubs.
+- Release tooling: repair `scripts/bump_version.py` after version single-sourcing; add guard rails (version ordering, changelog check, tag collision, behind-origin check) and a `--release-current` mode to tag the current version without bumping.
 
 ## [0.1.3] - 2026-07-21
 
