@@ -1,4 +1,4 @@
-# Loctran — private AI PDF translator
+# Loctran: private AI PDF translator
 
 [![CI](https://github.com/anzalks/loctran/actions/workflows/release.yml/badge.svg)](https://github.com/anzalks/loctran/actions/workflows/release.yml)
 [![codecov](https://codecov.io/gh/anzalks/loctran/branch/main/graph/badge.svg)](https://codecov.io/gh/anzalks/loctran)
