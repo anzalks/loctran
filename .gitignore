@@ -57,6 +57,7 @@ setup.py
 
 # AI / agent / IDE metadata
 .agent/
+graphify-out/
 .cursorrules
 SKILL.md
 rules.md
