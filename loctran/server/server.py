@@ -32,6 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from loctran import __version__ as _LOCTRAN_VERSION
 from loctran.config import AppSettings, get_loctran_home, load_settings
 from loctran.model_policy import (
     choose_startup_model,
@@ -741,7 +742,7 @@ async def lifespan(app: FastAPI):
     SHUTDOWN_EVENT.set()
 
 
-app = FastAPI(title="Loctran", lifespan=lifespan)
+app = FastAPI(title="Loctran", version=_LOCTRAN_VERSION, lifespan=lifespan)
 
 # F4.18: CORS origins built from configured port (not hardcoded 8000)
 _cors_port = SETTINGS.port

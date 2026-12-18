@@ -986,3 +986,61 @@ class TestLogoGeneratorAndDocs:
             check=False,
         )
         assert proc.returncode == 0, proc.stderr or proc.stdout
+
+    def test_version_sync_and_bump_version_fields(self, tmp_path):
+        import importlib.util
+        from pathlib import Path
+
+        import pytest
+        from click.testing import CliRunner
+
+        import loctran
+        from loctran.cli import cli_entry
+        from loctran.server.server import app
+
+        res = CliRunner().invoke(cli_entry, ["--version"])
+        assert res.exit_code == 0
+        assert loctran.__version__ in res.output
+        assert app.version == loctran.__version__
+
+        repo_root = Path(__file__).resolve().parent.parent
+        bump_script = repo_root / "scripts" / "bump_version.py"
+        if not bump_script.is_file():
+            pytest.skip("scripts/bump_version.py not bundled in sdist")
+
+        spec = importlib.util.spec_from_file_location("bump_version_mod", bump_script)
+        assert spec is not None and spec.loader is not None
+        bump_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bump_mod)
+
+        pyproject_copy = tmp_path / "pyproject.toml"
+        pyproject_copy.write_text(
+            '[project]\nname = "loctran"\nversion = "0.1.6"\n', encoding="utf-8"
+        )
+        (tmp_path / "README.md").write_text(
+            "loctran-doctor v0.1.6\npip install loctran==0.1.6\n", encoding="utf-8"
+        )
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "installation.md").write_text(
+            "loctran-doctor v0.1.6\n", encoding="utf-8"
+        )
+        (tmp_path / "SECURITY.md").write_text(
+            "# Security Policy\n\n- 0.1.x\n", encoding="utf-8"
+        )
+        (tmp_path / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [0.2.0] - 2026-12-18\n", encoding="utf-8"
+        )
+
+        assert bump_mod.get_current_version(pyproject_copy) == "0.1.6"
+        bump_mod.check_changelog(tmp_path, "0.2.0")
+        bump_mod.update_pyproject(pyproject_copy, "0.2.0")
+        changed = bump_mod.update_docs(tmp_path, "0.1.6", "0.2.0")
+
+        assert bump_mod.get_current_version(pyproject_copy) == "0.2.0"
+        assert "loctran-doctor v0.2.0" in (tmp_path / "README.md").read_text("utf-8")
+        assert "loctran==0.2.0" in (tmp_path / "README.md").read_text("utf-8")
+        assert "loctran-doctor v0.2.0" in (
+            tmp_path / "docs" / "installation.md"
+        ).read_text("utf-8")
+        assert "- 0.2.x" in (tmp_path / "SECURITY.md").read_text("utf-8")
+        assert len(changed) == 3

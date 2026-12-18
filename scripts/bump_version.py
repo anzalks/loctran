@@ -19,6 +19,7 @@ The script:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 import subprocess
 import sys
@@ -104,6 +105,19 @@ def update_docs(repo_root: Path, old_version: str, new_version: str) -> list[Pat
         if updated != content:
             write_text(path, updated)
             changed_files.append(path)
+
+    security_path = repo_root / "SECURITY.md"
+    ver_parts = new_version.split(".")
+    if security_path.exists() and len(ver_parts) >= 2:
+        sec_line = f"- {ver_parts[0]}.{ver_parts[1]}.x"
+        sec_content = read_text(security_path)
+        sec_updated = re.sub(
+            r"^-\s*\d+\.\d+\.x\b", sec_line, sec_content, count=1, flags=re.MULTILINE
+        )
+        if sec_updated != sec_content:
+            write_text(security_path, sec_updated)
+            changed_files.append(security_path)
+
     return changed_files
 
 
@@ -182,6 +196,14 @@ def preflight_checks(repo_root: Path, branch: str, tag_name: str) -> None:
         [py, "-m", "pytest", "--cov=loctran", "--cov-fail-under=85", "-q"],
         cwd=repo_root,
     )
+
+    if importlib.util.find_spec("sphinx") is not None:
+        print("\n--- Docs validation ---")
+        with tempfile.TemporaryDirectory(prefix="loctran-docs-") as docs_tmp:
+            run(
+                [py, "-m", "sphinx", "-E", "-a", "-W", "-b", "html", "docs", docs_tmp],
+                cwd=repo_root,
+            )
 
     print("\n--- Build validation ---")
     # Build into a temp dir so stale artifacts in dist/ can't fail the check

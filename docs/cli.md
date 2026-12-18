@@ -7,11 +7,12 @@ Loctran installs two console entry points: `loctran` for launching the web serve
 Running `loctran` without a subcommand writes `~/.loctran/config.toml` if absent and launches `loctran serve --desktop --host 127.0.0.1`.
 
 ```text
-loctran [--debug] [COMMAND] [ARGS]...
+loctran [--version] [--debug] [COMMAND] [ARGS]...
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
+| `--version` | Flag | Off | Prints the installed `loctran` package version and exits. |
 | `--debug` | Flag | Off | Sets `LOCTRAN_DEBUG=1`, elevates logger output to `DEBUG`, and prints full Python tracebacks on unhandled errors. |
 | `--help` | Flag | Off | Displays command usage and exits. |
 

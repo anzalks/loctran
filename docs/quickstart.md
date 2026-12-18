@@ -13,8 +13,8 @@ loctran
 1. Select **Translator** on the landing screen.
 2. Drop a `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` file (up to 50 MB) onto the drop zone, or click to browse.
 3. Choose the **Source Language** (`Auto-detect` or an explicit ISO language pack such as `French`) and the **Target Language** (for example, `English`).
-4. Leave **Vision OCR** off for digital PDFs and clean scans, or switch **Vision OCR** on to route complex tables and low-contrast scans through `glm-ocr`.
-5. Click **Start Translation** to watch the 4-stage pipeline progress bar, then click **Open Translated Document** when the HTML overlay report finishes.
+4. Leave **Use Vision Model for OCR** off for digital PDFs and clean scans, or switch **Use Vision Model for OCR** on to route complex tables, curved seals, and low-contrast scans through `glm-ocr`.
+5. Click **Start Translation** to watch the 4-stage pipeline progress bar, then click **View Report In Browser** (or **Show in Finder** on macOS / your system file manager) when the HTML overlay report finishes.
 
 ## Translate a Single File from the CLI
 

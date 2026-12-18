@@ -1,7 +1,7 @@
 {
     "name": "Loctran",
     "short_name": "Loctran",
-    "description": "Local-first macOS document translation and conversion instrument",
+    "description": "Local-first document translation and conversion instrument",
     "start_url": "/",
     "display": "standalone",
     "background_color": "#F5F3F7",

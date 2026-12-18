@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="loctran/server/static/logo.svg" alt="Loctran" width="420">
+  <img src="https://raw.githubusercontent.com/anzalks/loctran/main/loctran/server/static/logo.svg" alt="Loctran" width="420">
 </p>
 
 # Loctran: Local Document Translator and Converter
@@ -122,7 +122,7 @@ loctran serve
 ```
 
 - **Appearance**: Switch between `Light`, `Dark`, and `System` in the top toolbar (persisted in `localStorage`, defaulting to `System` with live OS color-scheme tracking).
-- **Translator**: Upload `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files up to 50 MB, select source language (`auto` or 26 explicit ISO language codes) and target language, toggle **Vision OCR** (`glm-ocr`) for complex layouts, monitor the 4-stage pipeline telemetry bar, cancel running jobs cooperatively at any stage, and open the resulting HTML overlay report.
+- **Translator**: Upload `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files up to 50 MB, select source language (`auto` or 26 explicit ISO language codes) and target language, toggle **Use Vision Model for OCR** (`glm-ocr`) for complex layouts, monitor the 4-stage pipeline telemetry bar, cancel running jobs cooperatively at any stage, and open the resulting HTML overlay report (**View Report In Browser**).
 - **Converter**: Compress PDFs or images toward a target byte budget (`KB` or `MB`), convert JPG/PNG scans into PDFs, or export PDF pages to JPG/PNG images (packaged automatically as `<stem>_compressed_pages.zip` when the PDF has more than 1 page).
 
 ---
@@ -130,7 +130,7 @@ loctran serve
 ## CLI & Environment Reference
 
 ```text
-Usage: loctran [--debug] COMMAND [ARGS]...
+Usage: loctran [--version] [--debug] COMMAND [ARGS]...
 
 Commands:
   serve      Run the local web UI server.
@@ -203,8 +203,8 @@ On Linux Docker Engine, add `--add-host=host.docker.internal:host-gateway`. The 
 ## Documentation & Contributing
 
 - **Documentation**: [loctran.readthedocs.io](https://loctran.readthedocs.io/) (build locally with `pip install -e ".[docs]"` and `make docs`).
-- **Contributing**: See [CONTRIBUTING.md](CONTRIBUTING.md) for test, lint, type-check, screenshot, and pull request workflows.
-- **Release History**: See [CHANGELOG.md](CHANGELOG.md).
+- **Contributing**: See [CONTRIBUTING.md](https://github.com/anzalks/loctran/blob/main/CONTRIBUTING.md) for test, lint, type-check, screenshot, and pull request workflows.
+- **Release History**: See [CHANGELOG.md](https://github.com/anzalks/loctran/blob/main/CHANGELOG.md).
 
 ---
 
@@ -214,9 +214,9 @@ On Linux Docker Engine, add `--add-host=host.docker.internal:host-gateway`. The 
 
 Loctran is dual-licensed:
 
-- **Open source**: [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-or-later`). You may use, modify, and distribute Loctran under the AGPL, which requires that modified versions or networked services built on Loctran also release full source code under the AGPL.
+- **Open source**: [GNU Affero General Public License v3.0](https://github.com/anzalks/loctran/blob/main/LICENSE) (`AGPL-3.0-or-later`). You may use, modify, and distribute Loctran under the AGPL, which requires that modified versions or networked services built on Loctran also release full source code under the AGPL.
 - **Commercial**: A proprietary license is available for organizations unable to adopt AGPL copyleft terms. Contact **anzal.ks@gmail.com** for licensing terms.
 
 Copyright (C) 2026 Anzal K. Shahul. All rights reserved.
 
-Recommended Ollama models (TranslateGemma and GLM-OCR) carry separate upstream terms documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+Recommended Ollama models (TranslateGemma and GLM-OCR) carry separate upstream terms documented in [THIRD_PARTY_LICENSES.md](https://github.com/anzalks/loctran/blob/main/THIRD_PARTY_LICENSES.md).

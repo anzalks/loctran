@@ -134,6 +134,7 @@ jobs:
         run: |
           python -m venv test_env
           test_env/bin/python -m pip install dist/*.whl
+          test_env/bin/loctran --version
           test_env/bin/loctran --help
           test_env/bin/python -c "
           import loctran

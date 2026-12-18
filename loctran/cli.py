@@ -11,6 +11,8 @@ from typing import Any
 
 import click
 
+from loctran import __version__
+
 DEFAULT_MODEL = "translategemma:4b"
 DEFAULT_LANG = "English"
 BATCH_SIZE = 5
@@ -154,6 +156,7 @@ def _run_translate(
 
 
 @click.group(invoke_without_command=True)
+@click.version_option(__version__, prog_name="loctran")
 @click.option("--debug", is_flag=True, help="Enable debug logs and full tracebacks.")
 @click.pass_context
 def cli_entry(ctx: click.Context, debug: bool) -> None:
