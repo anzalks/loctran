@@ -44,7 +44,7 @@ dependencies = [
 ]
 
 [project.urls]
-"Documentation" = "https://loctran.readthedocs.io/"
+"Documentation" = "https://loctran.readthedocs.io/en/latest/"
 Repository = "https://github.com/anzalks/loctran"
 "Bug Tracker" = "https://github.com/anzalks/loctran/issues"
 
@@ -54,6 +54,7 @@ test = [
   "pytest-cov>=4.0.0",
   "httpx>=0.24.0",
   "mypy>=1.0.0",
+  "types-Pillow",
 ]
 dev = [
   "playwright",

@@ -5,7 +5,7 @@
 # Loctran: Local Document Translator and Converter
 
 [![CI](https://github.com/anzalks/loctran/actions/workflows/release.yml/badge.svg)](https://github.com/anzalks/loctran/actions/workflows/release.yml)
-[![Documentation](https://readthedocs.org/projects/loctran/badge/?version=latest)](https://loctran.readthedocs.io/)
+[![Documentation](https://readthedocs.org/projects/loctran/badge/?version=latest)](https://loctran.readthedocs.io/en/latest/)
 [![codecov](https://codecov.io/gh/anzalks/loctran/branch/main/graph/badge.svg)](https://codecov.io/gh/anzalks/loctran)
 [![PyPI](https://img.shields.io/pypi/v/loctran)](https://pypi.org/project/loctran/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
@@ -13,7 +13,7 @@
 
 Loctran translates and converts PDFs, scanned images, and text documents on local hardware using pypdfium2, Tesseract Optical Character Recognition (OCR), and Ollama Large Language Models (LLMs). Files stay on your machine and talk only to your local Ollama server (`127.0.0.1:11434` by default) with zero cloud uploads, telemetry, or external API keys.
 
-Full documentation, configuration tables, security architecture, and Python API reference are hosted on Read the Docs at [loctran.readthedocs.io](https://loctran.readthedocs.io/).
+Full documentation, configuration tables, security architecture, and Python API reference are hosted on Read the Docs at [loctran.readthedocs.io/en/latest/](https://loctran.readthedocs.io/en/latest/).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/anzalks/loctran/main/demo/loctran_demo.gif" alt="Loctran demo: upload, translate, view" width="720">
@@ -202,7 +202,7 @@ On Linux Docker Engine, add `--add-host=host.docker.internal:host-gateway`. The 
 
 ## Documentation & Contributing
 
-- **Documentation**: [loctran.readthedocs.io](https://loctran.readthedocs.io/) (build locally with `pip install -e ".[docs]"` and `make docs`).
+- **Documentation**: [loctran.readthedocs.io/en/latest/](https://loctran.readthedocs.io/en/latest/) (build locally with `pip install -e ".[docs]"` and `make docs`).
 - **Contributing**: See [CONTRIBUTING.md](https://github.com/anzalks/loctran/blob/main/CONTRIBUTING.md) for test, lint, type-check, screenshot, and pull request workflows.
 - **Release History**: See [CHANGELOG.md](https://github.com/anzalks/loctran/blob/main/CHANGELOG.md).
 

@@ -105,6 +105,9 @@ if importlib.util.find_spec("furo") is not None:
     html_theme_options = {
         "sidebar_hide_name": True,
         "navigation_with_keys": True,
+        "source_repository": "https://github.com/anzalks/loctran/",
+        "source_branch": "main",
+        "source_directory": "docs/",
         "light_css_variables": {
             "color-brand-primary": "#6B5A8E",
             "color-brand-content": "#6B5A8E",
@@ -132,6 +135,7 @@ else:
     html_theme = "alabaster"
 
 html_title = f"Loctran {release}"
+html_baseurl = "https://loctran.readthedocs.io/en/latest/"
 html_logo = "../loctran/server/static/logo.svg"
 html_favicon = "../loctran/server/static/logo-mark.svg"
 html_static_path = ["_static"]

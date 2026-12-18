@@ -6,7 +6,7 @@ This page documents the public Python modules, functions, settings models, and e
 Extraction (``loctran.extraction``)
 -----------------------------------
 
-Document rasterization, digital PDF text extraction, dual-pass Tesseract OCR, and Ollama vision OCR execution.
+Document rasterization, digital PDF text extraction, single-pass Tesseract hOCR, and Ollama vision OCR execution.
 
 .. automodule:: loctran.extraction
    :members: process_file, process_page, rasterize_pdf, get_segments_hybrid, ocr_with_ollama, merge_words, process_individual_segment, check_dependencies

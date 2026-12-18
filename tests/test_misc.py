@@ -836,7 +836,7 @@ class TestLogoGeneratorAndDocs:
             (repo_root / "pyproject.toml").read_text(encoding="utf-8")
         )
         urls = pyproject["project"]["urls"]
-        assert urls["Documentation"] == "https://loctran.readthedocs.io/"
+        assert urls["Documentation"] == "https://loctran.readthedocs.io/en/latest/"
         docs_deps = " ".join(pyproject["project"]["optional-dependencies"]["docs"])
         for pkg in ("sphinx", "furo", "myst-parser", "sphinx-copybutton"):
             assert pkg in docs_deps
@@ -912,7 +912,7 @@ class TestLogoGeneratorAndDocs:
 
         readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
         assert "loctran/server/static/logo.svg" in readme_text
-        assert "https://loctran.readthedocs.io/" in readme_text
+        assert "https://loctran.readthedocs.io/en/latest/" in readme_text
 
         changelog_text = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
         assert (

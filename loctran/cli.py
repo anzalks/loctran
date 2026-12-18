@@ -160,7 +160,10 @@ def _run_translate(
 @click.option("--debug", is_flag=True, help="Enable debug logs and full tracebacks.")
 @click.pass_context
 def cli_entry(ctx: click.Context, debug: bool) -> None:
-    """Loctran command-line interface."""
+    """Loctran command-line interface.
+
+    Documentation: https://loctran.readthedocs.io/en/latest/
+    """
     _resolve_write_defaults()()
     if debug:
         os.environ["LOCTRAN_DEBUG"] = "1"

@@ -27,6 +27,12 @@ The **Translator** workspace accepts `.pdf`, `.jpg`, `.jpeg`, `.png`, and `.txt`
 - **Translation Model**: Lists installed Ollama text and chat models filtered by translation capability, defaulting to `translategemma:4b`.
 - **Use Vision Model for OCR**: Toggles Ollama vision-model extraction in place of Tesseract. Enable this control when documents contain curved circular seals, decorative calligraphy, handwritten annotations, dense borderless tables, or multiple non-Latin scripts on one scanned page without the corresponding Tesseract `.traineddata` packs installed. When switched on, the form reveals the **OCR Vision Model** selector (filtered to vision-capable tags such as `glm-ocr`, `llava`, `minicpm-v`, `pixtral`, `moondream`, and `phi4`) and disables **Start Translation** if no vision model is installed locally.
 
+:::{container} loctran-wide-figure
+![Translator workspace configured with French source pack, TranslateGemma 4B, and GLM-OCR](screenshots/translation_configured.png)
+
+**Translator configuration**: Explicit source language selection (`French`), `translategemma:4b` translation model, and optional `glm-ocr:latest` vision extraction enabled.
+:::
+
 ### Live 4-Stage Progress and Cooperative Cancellation
 
 During execution, the progress view displays monotonic percentage completion alongside a 4-stage pipeline indicator:
@@ -41,6 +47,12 @@ Clicking **Cancel** sends `POST /cancel/{job_id}` and triggers a cooperative can
 ### Layout-Preserving HTML Overlay Report
 
 Completed translations open at `/view/{job_id}/<stem>.html` and can also be revealed on disk (`~/Documents/Loctran_Translations` by default when triggered from the Web UI, or a user-chosen output folder). For each translated bounding box, Loctran samples perimeter pixels 4 pixels outside the source rectangle to match background RGB color and switches foreground text between `#000` and `#fff` by relative luminance. Segments that are already in the target language remain in the collision bounds without drawing redundant white boxes over native vector typography or logos. Single-line headings expand into free horizontal margin using Unicode East-Asian and combining-mark width estimates while stopping inside decorative borders, and Right-to-Left (RTL) scripts (Arabic, Hebrew, Persian, and Urdu) align to the right edge and expand leftward into free space. In the browser, an embedded `fitBox` script attaches a `ResizeObserver` and font-load listener to measure actual inner `.translated-span` dimensions and scale overflowing text cleanly. For scripts without word spaces (Chinese, Japanese, Korean, Thai, Lao, Khmer, and Myanmar), multi-box paragraphs divide characters proportionally across source boxes without emitting empty untranslated placeholders.
+
+:::{container} loctran-wide-figure
+![Side-by-side HTML overlay report comparing original French PDF slide with translated English overlay](screenshots/result.png)
+
+**Translation Report viewer**: Side-by-side comparison pairing the rasterized source slide on the left with positioned, background-matched translated overlay boxes on the right.
+:::
 
 ## Converter Workspace
 

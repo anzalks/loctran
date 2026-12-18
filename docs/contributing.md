@@ -39,7 +39,7 @@ mypy loctran/ --ignore-missing-imports
 
 ## Regenerating Logos, Screenshots, and Documentation
 
-The root `Makefile` defines deterministic targets for vector brand assets, headless Playwright screenshots, demo animations, and strict Sphinx builds (`-W` treats any warning as an error):
+The root `Makefile` defines deterministic targets for vector brand assets, headless Playwright screenshots, demo animations, and strict Sphinx builds (`-W` treats any warning as an error) matching the hosted site at [loctran.readthedocs.io/en/latest/](https://loctran.readthedocs.io/en/latest/):
 
 ```bash
 # Regenerate loctran/server/static/{logo.svg,logo-mark.svg,logo.png}

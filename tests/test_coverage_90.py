@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import types
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -102,19 +103,23 @@ def test_setup_deps_platform_and_installer_branches(
     def _cb(msg: str, pct: int) -> None:
         events.append((msg, pct))
 
-    # _is_root on Windows (success and exception)
-    monkeypatch.setattr(setup_deps.sys, "platform", "win32")
+    # _is_root on Windows (success and exception) without calling monkeypatch.undo()
     fake_ctypes = types.SimpleNamespace(
         windll=types.SimpleNamespace(
             shell32=types.SimpleNamespace(IsUserAnAdmin=lambda: 1)
         )
     )
-    with patch.dict("sys.modules", {"ctypes": fake_ctypes}):
+    with (
+        patch.object(setup_deps.sys, "platform", "win32"),
+        patch.dict("sys.modules", {"ctypes": fake_ctypes}),
+    ):
         assert setup_deps._is_root() is True
     broken_ctypes = types.SimpleNamespace(windll=None)
-    with patch.dict("sys.modules", {"ctypes": broken_ctypes}):
+    with (
+        patch.object(setup_deps.sys, "platform", "win32"),
+        patch.dict("sys.modules", {"ctypes": broken_ctypes}),
+    ):
         assert setup_deps._is_root() is False
-    monkeypatch.undo()
 
     # _run_cmd with sudo and generic exception
     with (
@@ -382,12 +387,34 @@ def test_server_endpoints_and_lifecycle_branches(
     r_busy = client.post("/api/pull-model", json={"model": "busy:4b"}, headers=headers)
     assert r_busy.status_code == 200 and r_busy.json()["status"] == "pulling"
 
+    class _SyncThread:
+        def __init__(self, target: Any = None, **_kw: Any) -> None:
+            self._target = target
+
+        def start(self) -> None:
+            if self._target is not None:
+                self._target()
+
     server._pull_status["missing"] = "translategemma:4b"
-    with patch("loctran.model_policy.pull_model", return_value=True):
+    with (
+        patch("loctran.server.server.threading.Thread", _SyncThread),
+        patch("loctran.model_policy.pull_model", return_value=True),
+    ):
         r_pull = client.post(
             "/api/pull-model", json={"model": "translategemma:4b"}, headers=headers
         )
         assert r_pull.status_code == 200
+    assert server._model_pull_status["translategemma:4b"]["status"] == "done"
+
+    with (
+        patch("loctran.server.server.threading.Thread", _SyncThread),
+        patch("loctran.model_policy.pull_model", return_value=False),
+    ):
+        r_pull_fail = client.post(
+            "/api/pull-model", json={"model": "badmodel:1b"}, headers=headers
+        )
+        assert r_pull_fail.status_code == 200
+    assert server._model_pull_status["badmodel:1b"]["status"] == "failed"
 
     # /api/models error fallback
     with patch("ollama.list", side_effect=RuntimeError("offline")):

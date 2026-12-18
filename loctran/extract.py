@@ -770,6 +770,12 @@ def _page_has_uncovered_raster_images(
     return False
 
 
+def _flat_pixels(im: Any) -> Any:
+    """Return flat pixel sequence using Pillow 13+ get_flattened_data when present."""
+    fn = getattr(im, "get_flattened_data", None)
+    return fn() if fn is not None else im.getdata()
+
+
 def _image_has_uncovered_visual_text(
     pil_img: Any, digital_segments: "list[dict[str, Any]]"
 ) -> bool:
@@ -784,7 +790,7 @@ def _image_has_uncovered_visual_text(
             return False
         tw, th = 200, 280
         gray = pil_img.convert("L").resize((tw, th))
-        vals = sorted(gray.getdata())
+        vals = sorted(_flat_pixels(gray))
         if not vals:
             return False
         bg_val = int(vals[len(vals) // 2])
@@ -802,9 +808,9 @@ def _image_has_uncovered_visual_text(
             bx1 = min(tw, int((float(bb[0]) + float(bb[2])) * sx) + 3)
             by1 = min(th, int((float(bb[1]) + float(bb[3])) * sy) + 3)
             if bx1 > bx0 and by1 > by0:
-                draw.rectangle([bx0, by0, bx1, by1], fill=bg_val)
+                draw.rectangle((bx0, by0, bx1, by1), fill=bg_val)
 
-        px = list(gray.getdata())
+        px = list(_flat_pixels(gray))
         text_like_rows = 0
         # Skip 3% outer page margin to ignore page frame edges
         x_start = int(tw * 0.04)
@@ -1044,7 +1050,7 @@ def _is_dark_background_image(img: Any) -> bool:
         if not (isinstance(iw, int) and isinstance(ih, int) and iw > 0 and ih > 0):
             return False
         gray_small = img.convert("L").resize((min(64, iw), min(64, ih)))
-        vals = sorted(gray_small.getdata())
+        vals = sorted(_flat_pixels(gray_small))
         if not vals:
             return False
         return float(vals[len(vals) // 2]) < 110.0
@@ -1716,7 +1722,7 @@ def get_segments_hybrid(
                     rgb_probe = img.convert("RGB").resize(
                         (min(32, iw_m), min(32, ih_m))
                     )
-                    p_samples = list(rgb_probe.getdata())
+                    p_samples = list(_flat_pixels(rgb_probe))
                     rs = sorted(p[0] for p in p_samples)
                     gs = sorted(p[1] for p in p_samples)
                     bs = sorted(p[2] for p in p_samples)
@@ -1742,7 +1748,7 @@ def get_segments_hybrid(
                             mx1 = min(iw_m, int(float(mb[0]) + float(mb[2])) + 4)
                             my1 = min(ih_m, int(float(mb[1]) + float(mb[3])) + 4)
                             if mx1 > mx0 and my1 > my0:
-                                bdraw.rectangle([mx0, my0, mx1, my1], fill=mask_fill)
+                                bdraw.rectangle((mx0, my0, mx1, my1), fill=mask_fill)
             except Exception:
                 pass
 
@@ -1966,13 +1972,12 @@ def get_segments_hybrid(
                                     )
                                     mdraw = ImageDraw.Draw(masked)
                                     for hw in high_ws:
+                                        rx0 = int(max(0, hw["left"] - 6))
+                                        ry0 = int(max(0, hw["top"] - 6))
+                                        rx1 = int(min(iw, hw["left"] + hw["width"] + 6))
+                                        ry1 = int(min(ih, hw["top"] + hw["height"] + 6))
                                         mdraw.rectangle(
-                                            [
-                                                max(0, hw["left"] - 6),
-                                                max(0, hw["top"] - 6),
-                                                min(iw, hw["left"] + hw["width"] + 6),
-                                                min(ih, hw["top"] + hw["height"] + 6),
-                                            ],
+                                            (rx0, ry0, rx1, ry1),
                                             fill=fill_val,
                                         )
                                     if lx1 - lx0 >= 40 and ly1 - ly0 >= 20:
@@ -2308,7 +2313,7 @@ def get_segments_hybrid(
                             if gx1 - gx0 >= 8 and gy1 - gy0 >= 6:
                                 gap_rgb = img.crop((gx0, gy0, gx1, gy1)).convert("RGB")
                                 gw_c, gh_c = gap_rgb.size
-                                px_list = list(gap_rgb.getdata())
+                                px_list = list(_flat_pixels(gap_rgb))
                                 tot_px = len(px_list)
                                 edge_lumas: list[float] = []
                                 edge_chromas: list[int] = []

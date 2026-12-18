@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to file a bug report. Please fill out each field as completely as possible.
+        Thanks for taking the time to file a bug report. Please check the documentation at https://loctran.readthedocs.io/en/latest/ first and fill out each field below as completely as possible.
 
   - type: dropdown
     id: os
@@ -57,7 +57,7 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Run `loctran document.pdf --lang French`
+        1. Run `loctran translate document.pdf --lang French`
         2. See error …
     validations:
       required: true

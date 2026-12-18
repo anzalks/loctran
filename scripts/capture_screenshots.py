@@ -460,6 +460,43 @@ def stop_server(proc: subprocess.Popen[bytes]) -> None:
         proc.wait(timeout=5)
 
 
+def _frame_ui_card(
+    png_path: Path, target_w: int = 1520, target_h: int = 1140, pad: int = 64
+) -> None:
+    """Tightly frame the rendered UI window onto a uniform ambient canvas."""
+    from PIL import Image, ImageChops
+
+    with Image.open(png_path) as raw_im:
+        im = raw_im.convert("RGB")
+    bg_color = im.getpixel((4, 4))
+    bg = Image.new("RGB", im.size, bg_color)
+    diff = (
+        ImageChops.difference(im, bg).convert("L").point(lambda v: 255 if v > 3 else 0)
+    )
+    bbox = diff.getbbox()
+    if bbox is None:
+        return
+    x0 = max(0, bbox[0] - 24)
+    y0 = max(0, bbox[1] - 24)
+    x1 = min(im.width, bbox[2] + 24)
+    y1 = min(im.height, bbox[3] + 24)
+    crop = im.crop((x0, y0, x1, y1))
+
+    avail_w = target_w - 2 * pad
+    avail_h = target_h - 2 * pad
+    scale = min(avail_w / crop.width, avail_h / crop.height, 1.08)
+    new_w = max(1, round(crop.width * scale))
+    new_h = max(1, round(crop.height * scale))
+    if (new_w, new_h) != crop.size:
+        crop = crop.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("RGB", (target_w, target_h), bg_color)
+    ox = (target_w - new_w) // 2
+    oy = (target_h - new_h) // 2
+    canvas.paste(crop, (ox, oy))
+    canvas.save(png_path, "PNG", optimize=True)
+
+
 def _launch_chromium(playwright_obj: Any) -> Any:
     """Launch Playwright Chromium, falling back to local Chrome channel if needed."""
     try:
@@ -639,9 +676,15 @@ def capture_workflow(
                 page.goto(report_url, wait_until="networkidle")
                 report_page = page
 
+            report_page.set_viewport_size({"width": 1080, "height": 810})
             report_page.wait_for_timeout(800)
             report_page.screenshot(path=str(output_dir / "result.png"), full_page=False)
             print("Captured result.png")
+
+            for ui_name in CYCLE_SOURCES:
+                ui_shot = output_dir / ui_name
+                if ui_shot.is_file():
+                    _frame_ui_card(ui_shot)
 
         finally:
             context.close()

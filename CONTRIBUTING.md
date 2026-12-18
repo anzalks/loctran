@@ -79,6 +79,6 @@ make screenshots
 
 This writes screenshots to `docs/screenshots/` using `scripts/capture_screenshots.py`.
 
-## Questions?
+## Questions & Documentation
 
-Open a [GitHub Discussion](https://github.com/anzalks/loctran/discussions).
+Published documentation lives at [https://loctran.readthedocs.io/en/latest/](https://loctran.readthedocs.io/en/latest/) (build locally with `pip install -e ".[docs]"` and `make docs`). For open design questions, start a [GitHub Discussion](https://github.com/anzalks/loctran/discussions).

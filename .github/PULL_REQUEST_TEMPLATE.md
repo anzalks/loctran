@@ -13,5 +13,5 @@
 - [ ] Linting passes: `ruff check loctran/` · `ruff format --check loctran/`
 - [ ] Type-check passes: `mypy loctran/ --ignore-missing-imports`
 - [ ] CHANGELOG.md updated under `## [Unreleased]`
-- [ ] Docs / README updated if user-facing behaviour changed
+- [ ] Docs (`make docs`, https://loctran.readthedocs.io/en/latest/) and README updated if user-facing behaviour changed
 - [ ] I agree to the [Contributor License Agreement](CLA.md)
