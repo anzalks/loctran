@@ -99,7 +99,7 @@ On startup, Loctran checks whether an Ollama daemon is already reachable, starts
 Verify all dependencies with `loctran doctor` (or `loctran-doctor`):
 
 ```text
-loctran-doctor v0.1.6
+loctran-doctor v0.1.7
 ─────────────────────────────────────
 ✓  Python            3.12.4
 ✓  Tesseract         5.3.4  (langs: eng fra deu jpn +47)

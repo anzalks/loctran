@@ -70,7 +70,7 @@ The `glm-ocr` checkpoint occupies roughly 2.2 GB on disk, and `translategemma:4b
 Run `loctran doctor` (or the standalone `loctran-doctor` console script) to check Python version, Tesseract binary availability and installed language count, Ollama socket reachability, and model pull status.
 
 ```text
-loctran-doctor v0.1.6
+loctran-doctor v0.1.7
 ─────────────────────────────────────
 ✓  Python           3.12.4
 ✓  Tesseract        5.3.4  (langs: eng fra deu jpn +47)
