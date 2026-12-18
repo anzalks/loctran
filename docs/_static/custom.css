@@ -16,47 +16,54 @@
   --loctran-accent-dark: #9E8EC2;
 }
 
-/* Content container & editorial typography */
+/* Main content editorial rhythm */
 .furo-main-content,
 article[role="main"] {
-  line-height: 1.66;
+  line-height: 1.68;
 }
 
 article h1 {
-  letter-spacing: -0.022em;
+  letter-spacing: -0.024em;
   font-weight: 650;
-  margin-bottom: 0.85rem;
+  margin-bottom: 1rem;
 }
 
 article h2 {
   letter-spacing: -0.016em;
   font-weight: 620;
-  margin-top: 2.35rem;
-  padding-bottom: 0.4rem;
+  margin-top: 2.75rem;
+  margin-bottom: 0.95rem;
+  padding-bottom: 0.48rem;
   border-bottom: 1px solid var(--color-background-border, #E4DFEC);
 }
 
 article h3 {
   letter-spacing: -0.01em;
   font-weight: 600;
-  margin-top: 1.6rem;
+  margin-top: 1.85rem;
+  margin-bottom: 0.65rem;
 }
 
-/* Sidebar branding & navigation polish */
+article ul li + li,
+article ol li + li {
+  margin-top: 0.42rem;
+}
+
+/* Sidebar branding & group headings */
 .sidebar-logo {
   max-width: 184px;
   height: auto;
 }
 
 .sidebar-brand {
-  padding-top: 1.25rem;
-  padding-bottom: 1rem;
+  padding-top: 1.35rem;
+  padding-bottom: 1.1rem;
 }
 
 .sidebar-tree .caption-text {
-  font-size: 0.72rem;
-  font-weight: 650;
-  letter-spacing: 0.07em;
+  font-size: 0.71rem;
+  font-weight: 660;
+  letter-spacing: 0.075em;
   text-transform: uppercase;
   color: var(--color-foreground-secondary, #5E5470);
 }
@@ -66,41 +73,32 @@ article h3 {
   font-weight: 600;
 }
 
-/* Hero block on landing page */
-.loctran-hero {
+/* Landing page hero summary card */
+.loctran-hero,
+.loctran-hero.docutils.container {
   background: var(--color-background-secondary, #F5F3F7);
   border: 1px solid var(--color-background-border, #E4DFEC);
   border-radius: 16px;
-  padding: 1.65rem 1.85rem;
-  margin: 0.5rem 0 1.6rem;
+  padding: 1.75rem 2rem;
+  margin: 0.5rem 0 2rem;
 }
 
-.loctran-hero p {
-  margin: 0.65rem 0 0;
+.loctran-hero > p {
+  margin: 0;
+  color: var(--color-foreground-primary, #241E30);
+  font-size: 1.01rem;
+  line-height: 1.68;
+}
+
+.loctran-hero > p + p {
+  margin-top: 0.75rem;
   color: var(--color-foreground-secondary, #5E5470);
-  font-size: 0.97rem;
-  line-height: 1.65;
+  font-size: 0.94rem;
 }
 
-.loctran-hero > p:first-child {
-  margin-top: 0;
-}
-
-img[alt="Loctran logo"] {
-  border: none !important;
-  border-radius: 0 !important;
-  width: 240px;
-  max-width: 100%;
-  height: auto;
-  display: block;
-}
-
-.loctran-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-top: 1rem !important;
-  font-size: 0.8rem !important;
+.loctran-pills,
+.loctran-pills.docutils.container {
+  margin-top: 1.2rem !important;
 }
 
 .loctran-pills p {
@@ -114,73 +112,153 @@ img[alt="Loctran logo"] {
   background: var(--color-background-primary, #FFFFFF);
   border: 1px solid var(--color-background-border, #E4DFEC);
   border-radius: 999px;
-  padding: 0.2rem 0.68rem;
+  padding: 0.21rem 0.64rem;
   margin: 0;
-  font-size: 0.75rem;
+  font-size: 0.73rem;
   color: var(--color-brand-primary, #6B5A8E);
   font-weight: 560;
   white-space: nowrap;
 }
 
-/* 2x2 architectural quick-navigation cards */
-.loctran-nav-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.95rem;
-  margin: 1.25rem 0 2rem;
-}
-
-.loctran-nav-card {
+/* Animated demo GIF showcase on landing page */
+.loctran-demo-showcase,
+.loctran-demo-showcase.docutils.container {
   background: var(--color-background-primary, #FFFFFF);
   border: 1px solid var(--color-background-border, #E4DFEC);
-  border-radius: 12px;
-  padding: 1.05rem 1.2rem;
-  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+  border-radius: 16px;
+  overflow: hidden;
+  margin: 1.5rem 0 2.4rem;
+  box-shadow: 0 4px 20px rgba(36, 30, 48, 0.06);
+}
+
+.loctran-demo-showcase > p:first-child {
+  margin: 0 !important;
+  line-height: 0;
+  background: #F5F3F7;
+  border-bottom: 1px solid var(--color-background-border, #E4DFEC);
+}
+
+.loctran-demo-showcase img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: none !important;
+  border-radius: 0 !important;
+  margin: 0;
+}
+
+.loctran-demo-showcase > p:last-child {
+  margin: 0 !important;
+  padding: 0.95rem 1.35rem;
+  font-size: 0.86rem;
+  line-height: 1.56;
+  color: var(--color-foreground-secondary, #5E5470);
+}
+
+.loctran-demo-showcase > p:last-child strong:first-child {
+  color: var(--color-foreground-primary, #241E30);
+  font-weight: 620;
+}
+
+/* Spacious 2x3 quick-access boards */
+.loctran-nav-grid,
+.loctran-nav-grid.docutils.container {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.45rem;
+  margin: 1.45rem 0 2.8rem !important;
+  padding: 0;
+  align-items: stretch;
+}
+
+.loctran-nav-card,
+.loctran-nav-card.docutils.container {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  background: var(--color-background-primary, #FFFFFF);
+  border: 1px solid var(--color-background-border, #E4DFEC);
+  border-radius: 14px;
+  padding: 1.5rem 1.65rem !important;
+  margin: 0 !important;
+  box-shadow: 0 2px 8px rgba(36, 30, 48, 0.03);
+  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
 }
 
 .loctran-nav-card:hover {
   border-color: var(--color-brand-primary, #6B5A8E);
   background: var(--color-background-secondary, #F5F3F7);
+  box-shadow: 0 6px 18px rgba(36, 30, 48, 0.07);
+  transform: translateY(-1px);
 }
 
-.loctran-nav-card p {
-  margin: 0;
-  font-size: 0.88rem;
-  line-height: 1.55;
-  color: var(--color-foreground-secondary, #5E5470);
+/* Paragraph 1 inside card: category eyebrow kicker */
+.loctran-nav-card > p:nth-child(1) {
+  margin: 0 0 0.42rem 0 !important;
+  line-height: 1.2;
 }
 
-.loctran-nav-card p + p {
-  margin-top: 0.35rem;
-}
-
-.loctran-nav-card a.reference {
-  font-size: 0.96rem;
-  font-weight: 620;
-  text-decoration: none;
+.loctran-nav-card > p:nth-child(1) strong {
+  font-size: 0.7rem;
+  font-weight: 680;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--color-brand-primary, #6B5A8E);
 }
 
-.loctran-nav-card a.reference:hover {
-  text-decoration: underline;
+/* Paragraph 2 inside card: clickable destination heading */
+.loctran-nav-card > p:nth-child(2) {
+  margin: 0 0 0.62rem 0 !important;
+  line-height: 1.32;
 }
 
-/* Balanced 2-column screenshot gallery (eliminates unequal HTML table columns) */
-.loctran-gallery {
+.loctran-nav-card > p:nth-child(2) a.reference {
+  font-size: 1.05rem;
+  font-weight: 640;
+  letter-spacing: -0.012em;
+  text-decoration: none;
+  color: var(--color-foreground-primary, #241E30);
+  transition: color 150ms ease;
+}
+
+.loctran-nav-card > p:nth-child(2) a.reference::after {
+  content: "  \2192";
+  font-weight: 500;
+  color: var(--color-brand-primary, #6B5A8E);
+}
+
+.loctran-nav-card:hover > p:nth-child(2) a.reference {
+  color: var(--color-brand-primary, #6B5A8E);
+}
+
+/* Paragraph 3 inside card: clean 2-line body summary */
+.loctran-nav-card > p:nth-child(3) {
+  margin: 0 !important;
+  font-size: 0.89rem;
+  line-height: 1.62;
+  color: var(--color-foreground-secondary, #5E5470);
+}
+
+/* Balanced 2-column screenshot gallery on Web UI Guide */
+.loctran-gallery,
+.loctran-gallery.docutils.container {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.2rem;
-  margin: 1.35rem 0 2.1rem;
+  gap: 1.35rem;
+  margin: 1.5rem 0 2.4rem !important;
+  padding: 0;
   align-items: stretch;
 }
 
-.loctran-shot-card {
+.loctran-shot-card,
+.loctran-shot-card.docutils.container {
   display: flex;
   flex-direction: column;
   background: var(--color-background-primary, #FFFFFF);
   border: 1px solid var(--color-background-border, #E4DFEC);
   border-radius: 14px;
   overflow: hidden;
+  margin: 0 !important;
   box-shadow: 0 2px 10px rgba(36, 30, 48, 0.04);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
@@ -191,7 +269,7 @@ img[alt="Loctran logo"] {
 }
 
 .loctran-shot-card > p:first-child {
-  margin: 0;
+  margin: 0 !important;
   line-height: 0;
   background: #F5F3F7;
   border-bottom: 1px solid var(--color-background-border, #E4DFEC);
@@ -209,35 +287,36 @@ img[alt="Loctran logo"] {
 }
 
 .loctran-shot-card > p:last-child {
-  margin: 0;
-  padding: 0.85rem 1.05rem 0.95rem;
-  font-size: 0.85rem;
-  line-height: 1.52;
+  margin: 0 !important;
+  padding: 1rem 1.2rem 1.12rem;
+  font-size: 0.86rem;
+  line-height: 1.58;
   color: var(--color-foreground-secondary, #5E5470);
   flex: 1;
 }
 
 .loctran-shot-card > p:last-child strong:first-child {
   display: block;
-  font-size: 0.88rem;
+  font-size: 0.9rem;
   font-weight: 630;
   color: var(--color-foreground-primary, #241E30);
-  margin-bottom: 0.22rem;
+  margin-bottom: 0.32rem;
   letter-spacing: -0.008em;
 }
 
-/* Full-width inline figures on tutorial/guide pages */
-.loctran-wide-figure {
+/* Full-width inline figures */
+.loctran-wide-figure,
+.loctran-wide-figure.docutils.container {
   background: var(--color-background-primary, #FFFFFF);
   border: 1px solid var(--color-background-border, #E4DFEC);
   border-radius: 14px;
   overflow: hidden;
-  margin: 1.35rem 0 1.75rem;
+  margin: 1.5rem 0 2rem !important;
   box-shadow: 0 2px 12px rgba(36, 30, 48, 0.05);
 }
 
 .loctran-wide-figure > p:first-child {
-  margin: 0;
+  margin: 0 !important;
   line-height: 0;
   background: #F5F3F7;
   border-bottom: 1px solid var(--color-background-border, #E4DFEC);
@@ -252,20 +331,32 @@ img[alt="Loctran logo"] {
 }
 
 .loctran-wide-figure > p:last-child {
-  margin: 0;
-  padding: 0.75rem 1.05rem;
-  font-size: 0.83rem;
+  margin: 0 !important;
+  padding: 0.85rem 1.2rem;
+  font-size: 0.84rem;
+  line-height: 1.55;
   color: var(--color-foreground-secondary, #5E5470);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 740px) {
   .loctran-nav-grid,
-  .loctran-gallery {
+  .loctran-nav-grid.docutils.container,
+  .loctran-gallery,
+  .loctran-gallery.docutils.container {
     grid-template-columns: 1fr;
   }
 }
 
-/* Standalone images, code blocks, inline literals, and reference tables */
+/* Standalone images, code blocks, inline literals, tables, and Python API entries */
+img[alt="Loctran logo"] {
+  border: none !important;
+  border-radius: 0 !important;
+  width: 230px;
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
 article img {
   border-radius: 10px;
   border: 1px solid var(--color-background-border, #E4DFEC);
@@ -274,22 +365,22 @@ article img {
 div.highlight pre {
   border-radius: 10px;
   border: 1px solid var(--color-background-border, #E4DFEC);
-  padding: 0.85rem 1rem;
+  padding: 0.95rem 1.1rem;
   font-size: 0.84rem;
-  line-height: 1.55;
+  line-height: 1.58;
 }
 
 code.docutils.literal {
   border-radius: 5px;
-  padding: 0.12rem 0.36rem;
+  padding: 0.13rem 0.38rem;
   font-size: 0.86em;
 }
 
 .table-wrapper {
   border: 1px solid var(--color-background-border, #E4DFEC);
-  border-radius: 10px;
+  border-radius: 12px;
   overflow-x: auto;
-  margin: 1.15rem 0 1.6rem;
+  margin: 1.3rem 0 1.85rem;
 }
 
 table.docutils {
@@ -297,11 +388,6 @@ table.docutils {
   width: 100%;
   margin: 0;
   font-size: 0.88rem;
-}
-
-body[data-theme="dark"] .loctran-shot-card,
-body[data-theme="dark"] .loctran-wide-figure {
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32);
 }
 
 table.docutils thead th,
@@ -315,6 +401,25 @@ table.docutils th.head {
 table.docutils th,
 table.docutils td {
   border-color: var(--color-background-border, #E4DFEC);
-  padding: 0.62rem 0.85rem;
+  padding: 0.7rem 0.95rem;
   vertical-align: top;
+}
+
+/* Python API Reference spacing */
+dl.py.function,
+dl.py.class,
+dl.py.exception {
+  margin-top: 1.4rem;
+  padding-top: 1.05rem;
+  border-top: 1px solid var(--color-background-border, #E4DFEC);
+}
+
+body[data-theme="dark"] .loctran-demo-showcase,
+body[data-theme="dark"] .loctran-shot-card,
+body[data-theme="dark"] .loctran-wide-figure {
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+}
+
+body[data-theme="dark"] .loctran-nav-card {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
 }

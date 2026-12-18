@@ -1,96 +1,89 @@
-# Loctran Documentation
+# Loctran
 
 ::::{container} loctran-hero
-![Loctran logo](../loctran/server/static/logo.svg)
+Loctran translates and converts PDFs, scanned images, and plain-text documents on local hardware using pypdfium2, Tesseract Optical Character Recognition (OCR), and Ollama Large Language Models (LLMs).
 
-Loctran translates and converts PDFs, scanned images, and plain-text documents on local hardware using pypdfium2, Tesseract Optical Character Recognition (OCR), and Ollama Large Language Models (LLMs). Every document remains on the local filesystem and communicates only with your configured Ollama socket (`127.0.0.1:11434` by default), requiring zero cloud uploads, telemetry, or external API keys.
+Files remain on your machine and communicate only with your local Ollama daemon (`127.0.0.1:11434` by default), with zero cloud uploads, telemetry, or external API keys.
 
 :::{container} loctran-pills
 `Python 3.10–3.13` `100% On-Device` `PDFium + Tesseract + Ollama` `macOS · Linux · Windows`
 :::
 ::::
 
+:::{container} loctran-demo-showcase
+![Animated preview of Loctran translating a French PDF to English and rendering the side-by-side HTML overlay report](../demo/loctran_demo.gif)
+
+**End-to-end local workflow**: Upload a PDF, choose source and target languages with local Ollama models, track the 4-stage pipeline strip, and inspect the layout-preserving HTML overlay report.
+:::
+
+## Quick Install
+
+Install the Python package, pull the default local OCR and translation models in Ollama, and launch the browser workspace on `http://127.0.0.1:8000`:
+
+```bash
+pip install loctran
+ollama pull glm-ocr
+ollama pull translategemma:4b
+loctran
+```
+
+## Explore the Documentation
+
 ::::{container} loctran-nav-grid
 
 :::{container} loctran-nav-card
+**Setup**
+
 [Installation & Diagnostics](installation.md)
 
-Install the lightweight Python package, platform Tesseract language packs, and default Ollama checkpoints (`glm-ocr` and `translategemma:4b`), then verify readiness with `loctran doctor`.
+Install Python 3.10+, platform Tesseract language packs, and local Ollama models, then verify dependencies with the built-in health check.
 :::
 
 :::{container} loctran-nav-card
+**Tutorial**
+
 [Quickstart](quickstart.md)
 
-Launch the local Web UI with `loctran`, translate single PDFs or batch directories from the terminal, or run `--extract-only` OCR segmentation.
+Translate your first PDF in the Web UI, batch-process a folder of scans from the terminal, or compress a document to a target byte size.
 :::
 
 :::{container} loctran-nav-card
-[Web UI & Converter](web-ui.md)
+**Browser Workspace**
 
-Configure ISO source language packs, optional Vision OCR, `Light | Dark | System` themes, cooperative job cancellation, and byte-budget PDF/image compression.
+[Web UI Guide](web-ui.md)
+
+Walk through the 6-screen interface tour covering language packs, Vision OCR, live 4-stage progress, cancellation, and format conversion.
 :::
 
 :::{container} loctran-nav-card
-[Models, OCR & Security](models.md)
+**Terminal & Batch**
 
-Tune `~/.loctran/config.toml`, TranslateGemma prompt routing, hybrid digital-plus-image OCR fallbacks, and local CSRF/CSP boundaries.
+[CLI Reference](cli.md)
+
+Look up subcommands, flags, exit codes, multi-script language pack codes, and output directory layouts for automated pipelines.
+:::
+
+:::{container} loctran-nav-card
+**Extraction & LLM**
+
+[Models, OCR & Configuration](models.md)
+
+Understand digital-vs-OCR routing, TranslateGemma RAM sizing, persistent configuration files, and runtime environment variables.
+:::
+
+:::{container} loctran-nav-card
+**Privacy & Containers**
+
+[Security & Privacy](security.md)
+
+Review loopback isolation, upload directory confinement, same-origin request guards, Content Security Policy headers, and process safety.
 :::
 
 ::::
 
-## Interface Walkthrough
+## Architecture at a Glance
 
-The local browser workspace provides two instruments: **Translator** for layout-preserving document translation and **Converter** for byte-budget PDF compression and format conversion.
-
-::::{container} loctran-gallery
-
-:::{container} loctran-shot-card
-![Loctran landing screen](screenshots/app_home.png)
-
-**01 · Workspace & Appearance**
-Select **Translator** or **Converter** and switch live between `Light`, `Dark`, and `System` palettes from the top toolbar.
-:::
-
-:::{container} loctran-shot-card
-![PDF queued for processing](screenshots/pdf_uploaded.png)
-
-**02 · Document Queued**
-Drop a `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` file up to 50 MB and confirm file size and local Ollama model availability.
-:::
-
-:::{container} loctran-shot-card
-![Translation models and languages configured](screenshots/translation_configured.png)
-
-**03 · Language & Vision OCR**
-Choose `Auto-detect` or 26 explicit ISO language packs, pick a TranslateGemma tier, and optionally enable `glm-ocr` for seals or complex scans.
-:::
-
-:::{container} loctran-shot-card
-![Translation job in progress](screenshots/translation_in_progress.png)
-
-**04 · 4-Stage Pipeline Telemetry**
-Follow monotonic progress across `PDF / Raster`, `OCR`, `Ollama LLM`, and `Layout HTML` with mid-batch cooperative cancellation.
-:::
-
-:::{container} loctran-shot-card
-![Completed translation summary](screenshots/translation_complete.png)
-
-**05 · Completed Job Actions**
-Open the finished translation directly in a browser tab (**View Report In Browser**) or reveal the saved folder in your system file manager.
-:::
-
-:::{container} loctran-shot-card
-![Translated HTML overlay output](screenshots/result.png)
-
-**06 · Side-by-Side HTML Overlay**
-Compare source pages beside translated boxes matched to perimeter background luminance, native target-language typography, and border-safe bounds.
-:::
-
-::::
-
-## Processing Pipeline
-
-Loctran preserves source page geometry by separating visual page rasterization from text extraction and placing translated segments back onto each rendered page image.
+Loctran preserves source page geometry by separating page rasterization from text extraction and positioning translated boxes directly over each rendered page image.
 
 ```text
 Input file (.pdf, .jpg, .jpeg, .png, .txt)
@@ -101,13 +94,13 @@ Input file (.pdf, .jpg, .jpeg, .png, .txt)
   -> Standalone HTML overlay report with ResizeObserver DOM fitting
 ```
 
-| Capability | Technical Mechanism |
+| Capability | Summary |
 | --- | --- |
-| Unified PDF rasterization & digital extraction | Renders pages via pypdfium2 (`144 DPI` pure digital, `288 DPI` OCR and hybrid letterhead/figure pages) and reads character coordinates through PDFium without Poppler, Ghostscript, or pdfplumber |
-| Bilingual, broken-CMap & dark-page OCR | Detects corrupted `/ToUnicode` layers, pairs non-Latin OSD scripts with `+eng`, normalizes dark backgrounds, and supports `+`-combined language packs (`--source-lang hi+ta`) |
-| Model-aware local Ollama translation | Formats `translategemma` requests with Google's single-turn `{SOURCE_LANG} ({SOURCE_CODE}) to {TARGET_LANG} ({TARGET_CODE})` prompt and routes general chat models through validated JSON batches |
-| Layout-preserving HTML overlay | Samples outer-perimeter background color, preserves native vector typography on target-language segments, estimates CJK/combining widths, and aligns RTL scripts cleanly |
-| Strict local security boundary | Confines uploads to `$LOCTRAN_HOME/uploads`, isolates `/view/` routes to translation directories, validates same-origin CSRF headers, and enforces `script-src 'self'` CSP |
+| Adaptive PDF rendering & digital extraction | Reads clean digital PDF text coordinates directly via pypdfium2 at 144 DPI without Poppler, Ghostscript, or pdfplumber, upgrading to 288 DPI only when OCR is required |
+| Resilient bilingual & dark-page OCR | Recovers broken PDF font encodings automatically, pairs non-Latin scripts with English on bilingual pages, normalizes dark backgrounds, and routes seals or handwriting to Vision OCR |
+| Model-aware local translation | Formats TranslateGemma requests with its native single-turn language prompt and validates batched JSON outputs across general Ollama chat models |
+| Layout-preserving HTML overlay | Matches outer-perimeter background color and contrast, preserves native vector typography on target-language text, expands headings inside page borders, and supports CJK and RTL scripts |
+| Byte-budget conversion & compression | Compresses PDFs and images to target KB/MB budgets, converts images to PDF, and exports multi-page PDFs to `.zip` image archives locally |
 
 ```{toctree}
 :maxdepth: 2
@@ -121,7 +114,7 @@ quickstart
 ```{toctree}
 :maxdepth: 2
 :hidden:
-:caption: Interfaces
+:caption: User Guides
 
 web-ui
 cli
@@ -133,8 +126,8 @@ cli
 :caption: Architecture & Operations
 
 models
-docker
 security
+docker
 ```
 
 ```{toctree}

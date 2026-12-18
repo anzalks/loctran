@@ -1,12 +1,12 @@
-API Reference
-=============
+Python API Reference
+====================
 
-This page documents the public Python modules, functions, settings models, and exception classes provided by the ``loctran`` package.
+This page documents the public Python modules, functions, settings models, and exception classes provided by the ``loctran`` package, ordered along the document processing pipeline.
 
 Extraction (``loctran.extraction``)
 -----------------------------------
 
-Document rasterization, digital PDF text extraction, single-pass Tesseract hOCR, and Ollama vision OCR execution.
+Document rasterization, digital PDF character extraction, single-pass Tesseract hOCR, and Ollama vision OCR execution.
 
 .. automodule:: loctran.extraction
    :members: process_file, process_page, rasterize_pdf, get_segments_hybrid, ocr_with_ollama, merge_words, process_individual_segment, check_dependencies
@@ -23,10 +23,18 @@ Segment batching, TranslateGemma single-turn and chat JSON prompt routing, non-w
 Overlay Rendering (``loctran.render``)
 --------------------------------------
 
-Layout-preserving HTML overlay construction and background luminance sampling.
+Layout-preserving HTML overlay construction, background luminance sampling, and border-safe box geometry.
 
 .. automodule:: loctran.render
    :members: get_overlay_html
+
+Compression & Conversion (``loctran.server.compress``)
+------------------------------------------------------
+
+Byte-budget PDF and image compression, image-to-PDF conversion, and multi-page PDF-to-image ``.zip`` packaging.
+
+.. automodule:: loctran.server.compress
+   :members: parse_size, format_size, compress_pdf_safe, compress_image_to_size, compress_file
 
 Configuration (``loctran.config``)
 ----------------------------------
@@ -61,11 +69,3 @@ Package exception hierarchy raised across extraction, dependency checks, and tra
 .. automodule:: loctran.exceptions
    :members:
    :show-inheritance:
-
-Compression & Conversion (``loctran.server.compress``)
-------------------------------------------------------
-
-Byte-budget PDF and image compression, image-to-PDF conversion, and multi-page PDF-to-image ``.zip`` packaging.
-
-.. automodule:: loctran.server.compress
-   :members: parse_size, format_size, compress_pdf_safe, compress_image_to_size, compress_file

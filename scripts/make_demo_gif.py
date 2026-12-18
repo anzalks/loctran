@@ -560,8 +560,8 @@ def _bbox_centre(bbox: dict) -> tuple[float, float]:
 # ── GIF assembly ──────────────────────────────────────────────────────────────
 
 
-GIF_WIDTH = 640
-GIF_HEIGHT = 480
+GIF_WIDTH = 960
+GIF_HEIGHT = 720
 
 
 def build_gif(
@@ -612,7 +612,7 @@ def build_gif(
         append_images=pil_frames[1:],
         duration=durations,
         loop=0,
-        optimize=False,
+        optimize=True,
     )
 
 
@@ -641,7 +641,8 @@ def run_demo(
     with sync_playwright() as p:
         browser = _launch_chromium(p)
         context = browser.new_context(
-            viewport={"width": 1200, "height": 900},
+            viewport={"width": 1000, "height": 750},
+            device_scale_factor=2,
             color_scheme="light",
         )
         page = context.new_page()
@@ -664,7 +665,7 @@ def run_demo(
             print("  Step 1 · Landing page")
             page.goto(base_url, wait_until="networkidle")
             _inject_cursor(page)
-            cx, cy = 700.0, 450.0
+            cx, cy = 580.0, 380.0
             _snap(page, cx, cy)
 
             # Hold on the landing page for a moment
@@ -901,7 +902,7 @@ def run_demo(
             result_page.wait_for_timeout(600)
 
             _inject_cursor(result_page)
-            _snap(result_page, 700, 450)
+            _snap(result_page, 580, 380)
 
             # Hold on the result page
             for _ in range(9):
