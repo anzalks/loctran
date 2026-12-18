@@ -20,11 +20,11 @@ pip install ruff mypy
 
 ## Running Tests and Coverage
 
-Run the hermetic pytest suite from the repository root. Tests isolate runtime state away from `~/.loctran` and enforce an 85% minimum coverage gate in Continuous Integration (CI).
+Run the hermetic pytest suite from the repository root. Tests isolate runtime state away from `~/.loctran` and enforce a 90% minimum coverage gate in Continuous Integration (CI).
 
 ```bash
 pytest -q
-pytest --cov=loctran --cov-fail-under=85 -q
+pytest --cov=loctran --cov-fail-under=90 -q
 ```
 
 ## Static Analysis and Formatting

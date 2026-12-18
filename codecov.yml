@@ -1,11 +1,11 @@
 coverage:
-  range: "60..80"
+  range: "70..90"
   status:
     project:
       default:
-        target: 70%
-        threshold: 2%
+        target: 90%
+        threshold: 1%
     patch:
       default:
-        target: 70%
+        target: 85%
         threshold: 2%

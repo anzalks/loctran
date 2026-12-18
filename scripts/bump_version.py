@@ -193,7 +193,7 @@ def preflight_checks(repo_root: Path, branch: str, tag_name: str) -> None:
 
     print("\n--- Tests ---")
     run(
-        [py, "-m", "pytest", "--cov=loctran", "--cov-fail-under=85", "-q"],
+        [py, "-m", "pytest", "--cov=loctran", "--cov-fail-under=90", "-q"],
         cwd=repo_root,
     )
 

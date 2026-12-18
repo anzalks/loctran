@@ -24,7 +24,7 @@ pytest -q
 For coverage:
 
 ```bash
-pytest --cov=loctran --cov-fail-under=85 -q
+pytest --cov=loctran --cov-fail-under=90 -q
 ```
 
 ## Code style
