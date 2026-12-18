@@ -1,7 +1,6 @@
-# Copyright 2026 Anzal KS
-#
-# Licensed under the Apache License, Version 2.0 (the "License"); you may not
-# use this file except in compliance with the License.
+# Loctran — Private AI PDF Translator
+# Copyright (C) 2026 Anzal K Shahul
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Tests for loctran.cli, loctran.diagnostics, and loctran.server.store."""
 
@@ -425,6 +424,90 @@ class TestDiagnosticsProbes:
             ok, detail = _check_model("qwen2.5:7b")
         assert ok is False
 
+    def test_resolve_ollama_endpoint_variants(self, monkeypatch):
+        """_resolve_ollama_endpoint handles unset, http, https, and bare host:port."""
+        from loctran.diagnostics import _resolve_ollama_endpoint
+
+        monkeypatch.delenv("OLLAMA_HOST", raising=False)
+        assert _resolve_ollama_endpoint() == ("127.0.0.1", 11434)
+
+        monkeypatch.setenv("OLLAMA_HOST", "http://host.docker.internal:11434")
+        assert _resolve_ollama_endpoint() == ("host.docker.internal", 11434)
+
+        monkeypatch.setenv("OLLAMA_HOST", "https://remote:8443")
+        assert _resolve_ollama_endpoint() == ("remote", 8443)
+
+        monkeypatch.setenv("OLLAMA_HOST", "https://remote")
+        assert _resolve_ollama_endpoint() == ("remote", 443)
+
+        monkeypatch.setenv("OLLAMA_HOST", "10.0.0.5:11434")
+        assert _resolve_ollama_endpoint() == ("10.0.0.5", 11434)
+
+        monkeypatch.setenv("OLLAMA_HOST", "10.0.0.5")
+        assert _resolve_ollama_endpoint() == ("10.0.0.5", 11434)
+
+    def test_check_ollama_with_remote_ollama_host(self, monkeypatch):
+        """_check_ollama reports remote host:port details when OLLAMA_HOST is set."""
+        from loctran.diagnostics import _check_ollama
+
+        monkeypatch.setenv("OLLAMA_HOST", "http://host.docker.internal:11434")
+
+        with patch("loctran.diagnostics.socket.create_connection", side_effect=OSError):
+            ok, detail = _check_ollama()
+        assert ok is False
+        assert "host.docker.internal:11434" in detail
+
+        mock_socket = MagicMock()
+        mock_socket.__enter__ = MagicMock(return_value=mock_socket)
+        mock_socket.__exit__ = MagicMock(return_value=False)
+        with (
+            patch(
+                "loctran.diagnostics.socket.create_connection",
+                return_value=mock_socket,
+            ) as mock_conn,
+            patch(
+                "loctran.diagnostics.subprocess.check_output",
+                side_effect=FileNotFoundError("no local binary"),
+            ),
+        ):
+            ok, detail = _check_ollama()
+        mock_conn.assert_called_once_with(("host.docker.internal", 11434), timeout=1.0)
+        assert ok is True
+        assert "host.docker.internal:11434" in detail
+
+    def test_check_model_distinguishes_tags_and_matches_latest(self):
+        """_check_model distinguishes :4b vs :12b while matching bare name to :latest."""
+        from types import SimpleNamespace
+
+        from loctran.diagnostics import _check_model
+
+        mock_ollama = MagicMock()
+        mock_ollama.list.return_value = {
+            "models": [
+                {"model": "translategemma:12b", "size": 8 * 1024**3},
+                {"model": "glm-ocr:latest", "size": 2 * 1024**3},
+            ]
+        }
+        with patch.dict("sys.modules", {"ollama": mock_ollama}):
+            ok_4b, _ = _check_model("translategemma:4b")
+            ok_12b, _ = _check_model("translategemma:12b")
+            ok_glm_bare, _ = _check_model("glm-ocr")
+            ok_glm_latest, _ = _check_model("glm-ocr:latest")
+
+        assert ok_4b is False
+        assert ok_12b is True
+        assert ok_glm_bare is True
+        assert ok_glm_latest is True
+
+        # Also test object-style response where list holds bare "glm-ocr"
+        mock_ollama_obj = MagicMock()
+        mock_ollama_obj.list.return_value = SimpleNamespace(
+            models=[SimpleNamespace(model="glm-ocr", size=1024**3)]
+        )
+        with patch.dict("sys.modules", {"ollama": mock_ollama_obj}):
+            ok_obj, _ = _check_model("glm-ocr:latest")
+        assert ok_obj is True
+
     def test_run_doctor_all_ok_returns_0(self):
         from loctran.diagnostics import run_doctor
 
@@ -479,27 +562,12 @@ class TestDiagnosticsProbes:
             result = run_doctor()
         assert result == 1
 
-    def test_run_doctor_with_rich_all_ok(self):
-        """If rich IS importable, run_doctor should use the rich path and return 0."""
-
+    def test_run_doctor_click_output_all_ok(self, capsys):
+        """run_doctor formats status rows without importing rich and returns 0."""
         from loctran.diagnostics import run_doctor
 
-        fake_console_instance = MagicMock()
-        fake_table_instance = MagicMock()
-        fake_console_cls = MagicMock(return_value=fake_console_instance)
-        fake_table_cls = MagicMock(return_value=fake_table_instance)
-        fake_rich_console = MagicMock(Console=fake_console_cls)
-        fake_rich_table = MagicMock(Table=fake_table_cls)
-        fake_rich = MagicMock()
-
-        rich_mods = {
-            "rich": fake_rich,
-            "rich.console": fake_rich_console,
-            "rich.table": fake_rich_table,
-        }
-
         with (
-            patch.dict(sys.modules, rich_mods),
+            patch.dict(sys.modules, {"rich": None}),
             patch("loctran.diagnostics._check_tesseract", return_value=(True, "5.0")),
             patch(
                 "loctran.diagnostics._check_ollama",
@@ -511,28 +579,16 @@ class TestDiagnosticsProbes:
             ),
         ):
             result = run_doctor()
-        assert result in (0, 1)
+        out = capsys.readouterr().out
+        assert result == 0
+        assert "loctran-doctor" in out
+        assert "All required dependencies satisfied." in out
 
-    def test_run_doctor_with_rich_missing_returns_1(self):
-
+    def test_run_doctor_click_output_missing_returns_1(self, capsys):
         from loctran.diagnostics import run_doctor
 
-        fake_console_instance = MagicMock()
-        fake_table_instance = MagicMock()
-        fake_console_cls = MagicMock(return_value=fake_console_instance)
-        fake_table_cls = MagicMock(return_value=fake_table_instance)
-        fake_rich_console = MagicMock(Console=fake_console_cls)
-        fake_rich_table = MagicMock(Table=fake_table_cls)
-        fake_rich = MagicMock()
-
-        rich_mods = {
-            "rich": fake_rich,
-            "rich.console": fake_rich_console,
-            "rich.table": fake_rich_table,
-        }
-
         with (
-            patch.dict(sys.modules, rich_mods),
+            patch.dict(sys.modules, {"rich": None}),
             patch(
                 "loctran.diagnostics._check_tesseract",
                 return_value=(False, "install tesseract"),
@@ -550,40 +606,9 @@ class TestDiagnosticsProbes:
             ),
         ):
             result = run_doctor()
+        out = capsys.readouterr().out
         assert result == 1
-
-    def test_run_doctor_plaintext_fallback_returns_1(self):
-        import builtins
-
-        from loctran.diagnostics import run_doctor
-
-        real_import = builtins.__import__
-
-        def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
-            if name.startswith("rich"):
-                raise ImportError("rich unavailable")
-            return real_import(name, globals, locals, fromlist, level)
-
-        with (
-            patch("builtins.__import__", side_effect=fake_import),
-            patch(
-                "loctran.diagnostics._check_tesseract",
-                return_value=(False, "install tesseract"),
-            ),
-            patch(
-                "loctran.diagnostics._check_ollama",
-                return_value=(False, "start ollama serve"),
-            ),
-            patch(
-                "loctran.diagnostics._check_model",
-                side_effect=[
-                    (False, "model missing"),
-                    (True, "pulled"),
-                ],
-            ),
-        ):
-            result = run_doctor()
-        assert result == 1
+        assert "Suggested fixes:" in out
 
 
 # ---------------------------------------------------------------------------
@@ -678,3 +703,280 @@ class TestStore:
         finally:
             store.DB_PATH = original_path
             store._cache.clear()
+
+
+# ---------------------------------------------------------------------------
+# Config tests
+# ---------------------------------------------------------------------------
+
+
+class TestConfig:
+    def test_get_loctran_home_honours_env_and_default(self, tmp_path, monkeypatch):
+        from loctran.config import get_loctran_home
+
+        custom = tmp_path / "custom_loctran"
+        monkeypatch.setenv("LOCTRAN_HOME", str(custom))
+        assert get_loctran_home() == custom
+
+        monkeypatch.delenv("LOCTRAN_HOME", raising=False)
+        assert get_loctran_home() == tmp_path / ".loctran"
+
+    def test_write_defaults_and_load_settings(self, tmp_path, monkeypatch):
+        import loctran.config as cfg
+
+        cfg_file = tmp_path / ".loctran" / "config.toml"
+        monkeypatch.setattr(cfg, "CONFIG_PATH", cfg_file)
+
+        cfg.write_defaults()
+        assert cfg_file.exists()
+
+        # Idempotent second call
+        mtime = cfg_file.stat().st_mtime_ns
+        cfg.write_defaults()
+        assert cfg_file.stat().st_mtime_ns == mtime
+
+        monkeypatch.setenv("LOCTRAN_DESKTOP_MODE", "1")
+        monkeypatch.setenv("LOCTRAN_DEBUG", "1")
+        settings = cfg.load_settings(overrides={"port": 9090})
+        assert settings.port == 9090
+        assert settings.desktop_mode is True
+        assert settings.debug is True
+        assert settings.default_model == settings.translation_model
+        assert settings.low_resource_model is None
+
+    def test_load_legacy_translate_section(self, tmp_path, monkeypatch):
+        import loctran.config as cfg
+
+        cfg_file = tmp_path / ".loctran" / "config.toml"
+        cfg_file.parent.mkdir(parents=True, exist_ok=True)
+        cfg_file.write_text(
+            '[translate]\ndefault_model = "qwen2.5:7b"\n'
+            'default_lang = "German"\nbatch_size = 3\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(cfg, "CONFIG_PATH", cfg_file)
+
+        loaded = cfg.load()
+        assert loaded["translation_model"] == "qwen2.5:7b"
+        assert loaded["default_lang"] == "German"
+        assert loaded["batch_size"] == 3
+
+
+# ---------------------------------------------------------------------------
+# Vector logo generator & Sphinx / Read the Docs configuration tests
+# ---------------------------------------------------------------------------
+
+
+class TestLogoGeneratorAndDocs:
+    def test_generate_logo_script_is_deterministic(self, tmp_path):
+        import importlib.util
+        from pathlib import Path
+
+        import pytest
+        from PIL import Image
+
+        repo_root = Path(__file__).resolve().parent.parent
+        script_path = repo_root / "scripts" / "generate_logo.py"
+        if not script_path.is_file():
+            pytest.skip("scripts/generate_logo.py only present in source checkout")
+
+        spec = importlib.util.spec_from_file_location("generate_logo", script_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        static_dir = repo_root / "loctran" / "server" / "static"
+        assert mod.build_logo_svg() == (static_dir / "logo.svg").read_text(
+            encoding="utf-8"
+        )
+        assert mod.build_logo_mark_svg() == (static_dir / "logo-mark.svg").read_text(
+            encoding="utf-8"
+        )
+
+        out_dir = tmp_path / "brand_out"
+        outputs = mod.generate_all(out_dir)
+        assert outputs["logo_svg"].is_file()
+        assert outputs["logo_mark_svg"].is_file()
+        assert outputs["logo_png"].is_file()
+        with Image.open(outputs["logo_png"]) as im:
+            assert im.size == (512, 512)
+            assert im.mode == "RGBA"
+
+    def test_readthedocs_pyproject_and_sphinx_docs_suite(self):
+        import importlib.util
+        from pathlib import Path
+
+        import pytest
+
+        import loctran
+
+        if sys.version_info >= (3, 11):
+            import tomllib
+        else:
+            import tomli as tomllib  # type: ignore[no-redef]
+
+        repo_root = Path(__file__).resolve().parent.parent
+        rtd_path = repo_root / ".readthedocs.yaml"
+        docs_dir = repo_root / "docs"
+        conf_path = docs_dir / "conf.py"
+        if not rtd_path.is_file() or not conf_path.is_file():
+            pytest.skip("Sphinx/Read the Docs files only present in source checkout")
+
+        # 1. .readthedocs.yaml v2 schema contract
+        rtd_text = rtd_path.read_text(encoding="utf-8")
+        assert "version: 2" in rtd_text
+        assert "os: ubuntu-24.04" in rtd_text
+        assert 'python: "3.12"' in rtd_text
+        assert "configuration: docs/conf.py" in rtd_text
+        assert "fail_on_warning: true" in rtd_text
+        assert "- docs" in rtd_text
+
+        # 2. pyproject.toml docs dependencies & Read the Docs URL
+        pyproject = tomllib.loads(
+            (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        urls = pyproject["project"]["urls"]
+        assert urls["Documentation"] == "https://loctran.readthedocs.io/"
+        docs_deps = " ".join(pyproject["project"]["optional-dependencies"]["docs"])
+        for pkg in ("sphinx", "furo", "myst-parser", "sphinx-copybutton"):
+            assert pkg in docs_deps
+
+        # 3. Sphinx docs/conf.py loads cleanly and resolves brand assets & version
+        spec = importlib.util.spec_from_file_location("loctran_docs_conf", conf_path)
+        assert spec is not None and spec.loader is not None
+        conf_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(conf_mod)
+
+        assert conf_mod.project == "Loctran"
+        assert conf_mod.release == loctran.__version__
+        assert "myst_parser" in conf_mod.extensions
+        assert "sphinx.ext.autodoc" in conf_mod.extensions
+        assert "sphinx.ext.napoleon" in conf_mod.extensions
+        assert (docs_dir / conf_mod.html_logo).resolve().is_file()
+        assert (docs_dir / conf_mod.html_favicon).resolve().is_file()
+
+        # Unified logo-purple docs theme (#27): Furo tokens + custom.css
+        retired_hexes = ("#44566c", "#637a94", "#f4f5f6", "#111315", "#17191c")
+        conf_text_lower = conf_path.read_text(encoding="utf-8").lower()
+        custom_css_path = docs_dir / "_static" / "custom.css"
+        assert custom_css_path.is_file()
+        custom_css_lower = custom_css_path.read_text(encoding="utf-8").lower()
+        for retired in retired_hexes:
+            assert retired not in conf_text_lower, f"Retired hex {retired} in conf.py"
+            assert retired not in custom_css_lower, (
+                f"Retired hex {retired} in custom.css"
+            )
+        if getattr(conf_mod, "html_theme", "") == "furo":
+            light = conf_mod.html_theme_options["light_css_variables"]
+            dark = conf_mod.html_theme_options["dark_css_variables"]
+            assert light["color-brand-primary"].upper() == "#6B5A8E"
+            assert dark["color-brand-primary"].upper() == "#9E8EC2"
+            assert dark["color-background-primary"].upper() == "#121016"
+        for unified_hex in ("#f5f3f7", "#6b5a8e", "#121016", "#18151e", "#9e8ec2"):
+            assert unified_hex in conf_text_lower
+
+        # 4. Required documentation pages and 6 regenerated UI screenshots exist
+        expected_pages = (
+            "index.md",
+            "installation.md",
+            "quickstart.md",
+            "web-ui.md",
+            "cli.md",
+            "models.md",
+            "docker.md",
+            "security.md",
+            "api.rst",
+            "contributing.md",
+            "changelog.md",
+        )
+        for page in expected_pages:
+            p = docs_dir / page
+            assert p.is_file() and p.stat().st_size > 0, f"Missing doc page: {page}"
+
+        expected_shots = (
+            "app_home.png",
+            "pdf_uploaded.png",
+            "translation_configured.png",
+            "translation_in_progress.png",
+            "translation_complete.png",
+            "result.png",
+        )
+        shots_dir = docs_dir / "screenshots"
+        if shots_dir.is_dir():
+            for shot in expected_shots:
+                sp = shots_dir / shot
+                assert sp.is_file() and sp.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        assert "loctran/server/static/logo.svg" in readme_text
+        assert "https://loctran.readthedocs.io/" in readme_text
+
+        changelog_text = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert "## [Unreleased]" in changelog_text
+
+        # Ensure stale fictitious filenames from #32 never regress across docs
+        doc_texts = [readme_text, changelog_text] + [
+            (docs_dir / page).read_text(encoding="utf-8")
+            for page in expected_pages
+            if page.endswith(".md")
+        ]
+        for stale_name in (
+            "translation_report.html",
+            "translated_data.json",
+            "page_001.jpg",
+        ):
+            assert all(stale_name not in txt for txt in doc_texts), (
+                f"Stale filename {stale_name} found in documentation"
+            )
+
+        demo_gif = repo_root / "demo" / "loctran_demo.gif"
+        if demo_gif.is_file():
+            assert demo_gif.read_bytes()[:6] in (b"GIF87a", b"GIF89a")
+
+    def test_package_lightness_and_lazy_cli_startup_gates(self):
+        import subprocess
+        from pathlib import Path
+
+        if sys.version_info >= (3, 11):
+            import tomllib
+        else:
+            import tomli as tomllib  # type: ignore[no-redef]
+
+        repo_root = Path(__file__).resolve().parent.parent
+        pyproject_path = repo_root / "pyproject.toml"
+        assert pyproject_path.is_file()
+        pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        core_deps = " ".join(pyproject["project"]["dependencies"]).lower()
+
+        for heavy_pkg in (
+            "opencv-python-headless",
+            "numpy",
+            "pdfplumber",
+            "rich",
+            "psutil",
+            "tqdm",
+        ):
+            assert heavy_pkg not in core_deps, (
+                f"Heavy package {heavy_pkg} must not be in core dependencies"
+            )
+
+        manifest_path = repo_root / "MANIFEST.in"
+        if manifest_path.is_file():
+            manifest_text = manifest_path.read_text(encoding="utf-8")
+            assert "prune docs/screenshots" in manifest_text
+
+        # Clean subprocess check: importing loctran.cli must not eagerly import heavy libs
+        probe_code = (
+            "import sys, loctran.cli; "
+            "loaded = set(sys.modules); "
+            "heavy = {'PIL', 'pypdfium2', 'pydantic', 'langdetect'} & loaded; "
+            "assert not heavy, f'Eagerly imported: {heavy}'"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe_code],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout

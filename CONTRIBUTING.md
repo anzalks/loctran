@@ -4,12 +4,7 @@ Thank you for your interest in contributing! Here's everything you need to get s
 
 ## Contributor License Agreement (CLA)
 
-By submitting a pull request you agree to the terms of the project's
-[Contributor License Agreement](CLA.md). In short, you grant the maintainer
-the right to relicense your contribution (including under a commercial
-license) while you retain copyright to your work. This is required because
-Loctran is dual-licensed (AGPL-3.0 + commercial). No separate signature is
-needed — your PR submission is your acceptance.
+By submitting a pull request you agree to the terms of the project's [Contributor License Agreement](CLA.md). In short, you grant the maintainer the right to relicense your contribution (including under a commercial license) while you retain copyright to your work. This is required because Loctran is dual-licensed (AGPL-3.0 + commercial). No separate signature is needed; your PR submission is your acceptance.
 
 ## Development setup
 
@@ -17,8 +12,7 @@ needed — your PR submission is your acceptance.
 git clone https://github.com/anzalks/loctran.git
 cd loctran
 pip install -e ".[test]"
-pip install ruff mypy pre-commit
-pre-commit install
+pip install ruff mypy
 ```
 
 ## Running tests
@@ -73,7 +67,7 @@ mypy loctran/ --ignore-missing-imports
 
 ## Adding a language or model to the test matrix
 
-The CI matrix is in `.github/workflows/ci.yml`. To extend OS/Python coverage, update the `matrix.os` and `matrix.python-version` sections.
+The CI matrix is in `.github/workflows/release.yml`. To extend OS or Python coverage, update the `matrix.os` and `matrix.python-version` sections.
 
 ## Updating README screenshots
 
@@ -87,4 +81,4 @@ This writes screenshots to `docs/screenshots/` using `scripts/capture_screenshot
 
 ## Questions?
 
-Open a [GitHub Discussion](https://github.com/anzalks/loctran/discussions) — we read everything.
+Open a [GitHub Discussion](https://github.com/anzalks/loctran/discussions).

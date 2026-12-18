@@ -49,12 +49,14 @@ def compress_pdf_safe(input_path: str, output_path: str, target_size: int) -> di
     original_size = input_file.stat().st_size
 
     if original_size <= target_size:
-        shutil.copy(input_path, output_path)
+        if input_file.resolve() != Path(output_path).resolve():
+            shutil.copy(input_path, output_path)
         return {
             "original_size": original_size,
             "compressed_size": original_size,
             "target_met": True,
             "best_effort": False,
+            "output_path": str(output_path),
         }
 
     pdf = pdfium.PdfDocument(input_path)
@@ -64,58 +66,78 @@ def compress_pdf_safe(input_path: str, output_path: str, target_size: int) -> di
     best_result: _CompressionResult | None = None
 
     for s in scales:
-        for q in qualities:
-            temp_images = []
+        temp_images: list[Image.Image] = []
+        try:
             try:
                 for i in range(n_pages):
                     page = pdf[i]
                     bitmap = page.render(scale=s)
                     pil_img = bitmap.to_pil()
+                    if hasattr(bitmap, "close"):
+                        try:
+                            bitmap.close()
+                        except Exception:
+                            pass
                     if pil_img.mode == "RGBA":
                         pil_img = pil_img.convert("RGB")
                     temp_images.append(pil_img)
-
-                buffer = io.BytesIO()
-                temp_images[0].save(
-                    buffer,
-                    "PDF",
-                    resolution=72 * s,
-                    save_all=True,
-                    append_images=temp_images[1:],
-                    quality=q,
-                    optimize=True,
-                )
-                size = buffer.tell()
-
-                if best_result is None or size < best_result["size"]:
-                    best_result = {
-                        "size": size,
-                        "data": buffer.getvalue(),
-                        "desc": f"Scale {s}x, Q{q}",
-                    }
-
-                if size <= target_size:
-                    with open(output_path, "wb") as f:
-                        f.write(buffer.getvalue())
-                    return {
-                        "original_size": original_size,
-                        "compressed_size": size,
-                        "target_met": True,
-                        "best_effort": False,
-                        "info": f"Rebuilt with {best_result['desc']}",
-                    }
             except Exception as e:
-                logger.warning("Compression attempt Scale=%s Q=%s failed: %s", s, q, e)
+                logger.warning("Rasterize attempt Scale=%s failed: %s", s, e)
                 continue
+
+            if not temp_images:
+                continue
+
+            for q in qualities:
+                try:
+                    buffer = io.BytesIO()
+                    temp_images[0].save(
+                        buffer,
+                        "PDF",
+                        resolution=72 * s,
+                        save_all=True,
+                        append_images=temp_images[1:],
+                        quality=q,
+                        optimize=True,
+                    )
+                    size = buffer.tell()
+
+                    if best_result is None or size < best_result["size"]:
+                        best_result = {
+                            "size": size,
+                            "data": buffer.getvalue(),
+                            "desc": f"Scale {s}x, Q{q}",
+                        }
+
+                    if size <= target_size:
+                        with open(output_path, "wb") as f:
+                            f.write(buffer.getvalue())
+                        return {
+                            "original_size": original_size,
+                            "compressed_size": size,
+                            "target_met": True,
+                            "best_effort": False,
+                            "output_path": str(output_path),
+                            "info": f"Rebuilt with {best_result['desc']}",
+                        }
+                except Exception as e:
+                    logger.warning(
+                        "Compression attempt Scale=%s Q=%s failed: %s", s, q, e
+                    )
+                    continue
+        finally:
+            temp_images.clear()
 
     # F6.4: if every attempt is larger than the original, return original unchanged
     if best_result is None or best_result["size"] >= original_size:
-        shutil.copy(input_path, output_path)
+        if input_file.resolve() != Path(output_path).resolve():
+            shutil.copy(input_path, output_path)
         return {
             "original_size": original_size,
             "compressed_size": original_size,
             "target_met": False,
             "best_effort": False,
+            "output_path": str(output_path),
             "info": "Could not compress below original size; original returned",
         }
 
@@ -126,6 +148,7 @@ def compress_pdf_safe(input_path: str, output_path: str, target_size: int) -> di
         "compressed_size": best_result["size"],
         "target_met": False,
         "best_effort": True,
+        "output_path": str(output_path),
         "info": f"Best effort: {best_result['desc']}",
     }
 
@@ -150,6 +173,7 @@ def compress_image_to_size(input_path: str, output_path: str, target_size: int) 
             "compressed_size": compressed_size,
             "target_met": compressed_size <= target_size,
             "best_effort": compressed_size > target_size,
+            "output_path": str(output_path),
         }
 
     # JPEG path
@@ -167,17 +191,20 @@ def compress_image_to_size(input_path: str, output_path: str, target_size: int) 
                 "compressed_size": buf.tell(),
                 "target_met": True,
                 "best_effort": False,
+                "output_path": str(output_path),
             }
 
     # F6.4: best-effort — keep smallest attempt
     compressed_size = buf.tell()
     if compressed_size >= original_size:
-        shutil.copy(input_path, output_path)
+        if Path(input_path).resolve() != Path(output_path).resolve():
+            shutil.copy(input_path, output_path)
         return {
             "original_size": original_size,
             "compressed_size": original_size,
             "target_met": False,
             "best_effort": False,
+            "output_path": str(output_path),
             "info": "Could not compress below original size; original returned",
         }
     with open(output_path, "wb") as f:
@@ -187,6 +214,7 @@ def compress_image_to_size(input_path: str, output_path: str, target_size: int) 
         "compressed_size": compressed_size,
         "target_met": False,
         "best_effort": True,
+        "output_path": str(output_path),
     }
 
 
@@ -202,7 +230,10 @@ def _convert_pdf_to_images(input_path: str, output_path: str, target_size: int) 
         bitmap = page.render(scale=2)
         pil_img = bitmap.to_pil()
         pil_img.save(output_path)
-        return compress_image_to_size(output_path, output_path, target_size)
+        res = compress_image_to_size(output_path, output_path, target_size)
+        res["original_size"] = original_size
+        res["output_path"] = str(output_path)
+        return res
 
     # Multiple pages — save numbered files and zip
     page_paths = []
@@ -226,6 +257,7 @@ def _convert_pdf_to_images(input_path: str, output_path: str, target_size: int) 
         "compressed_size": compressed_size,
         "target_met": compressed_size <= target_size,
         "best_effort": compressed_size > target_size,
+        "output_path": str(zip_path),
         "info": f"Converted {n_pages} pages; saved to {zip_path.name}",
     }
 
@@ -240,6 +272,7 @@ def _convert_image_to_pdf(input_path: str, output_path: str) -> dict:
         "compressed_size": Path(output_path).stat().st_size,
         "target_met": True,
         "best_effort": False,
+        "output_path": str(output_path),
     }
 
 

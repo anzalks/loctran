@@ -167,3 +167,117 @@ class TestCliEntry:
         with patch("loctran.cli.process_file", return_value=None):
             result = runner.invoke(cli_entry, ["translate", str(src)])
         assert result.exit_code == 1
+
+    def test_translate_directory_multi_file_mode(self, tmp_path):
+        from loctran.cli import cli_entry
+
+        folder = tmp_path / "batch_docs"
+        folder.mkdir()
+        (folder / "b_img.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (folder / "a_doc.pdf").write_bytes(b"%PDF-1.4")
+        (folder / "c_note.txt").write_text("Hello world", encoding="utf-8")
+        (folder / "ignored.docx").write_bytes(b"PK")
+
+        out_root = tmp_path / "batch_out"
+        processed_inputs: list[str] = []
+
+        def fake_process_file(target, output_dir, **kwargs):
+            processed_inputs.append(Path(target).name)
+            d = Path(output_dir) / Path(target).stem
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+
+        runner = CliRunner()
+        with (
+            patch("loctran.cli.process_file", side_effect=fake_process_file),
+            patch("loctran.cli.process_folder") as mock_folder,
+        ):
+            result = runner.invoke(
+                cli_entry,
+                ["translate", str(folder), "--output", str(out_root)],
+            )
+
+        assert result.exit_code == 0
+        assert processed_inputs == ["a_doc.pdf", "b_img.png", "c_note.txt"]
+        assert mock_folder.call_count == 3
+
+    def test_translate_directory_partial_failure_exits_1(self, tmp_path):
+        from loctran.cli import cli_entry
+
+        folder = tmp_path / "partial_docs"
+        folder.mkdir()
+        (folder / "a.pdf").write_bytes(b"%PDF-1.4")
+        (folder / "b.pdf").write_bytes(b"%PDF-1.4")
+
+        doc_dir = tmp_path / "ok_out"
+        doc_dir.mkdir()
+
+        runner = CliRunner()
+        with (
+            patch("loctran.cli.process_file", side_effect=[None, doc_dir]),
+            patch("loctran.cli.process_folder") as mock_folder,
+        ):
+            result = runner.invoke(cli_entry, ["translate", str(folder)])
+
+        assert result.exit_code == 1
+        assert mock_folder.call_count == 1
+
+    def test_translate_empty_directory_exits_1(self, tmp_path):
+        from loctran.cli import cli_entry
+
+        empty_dir = tmp_path / "empty_docs"
+        empty_dir.mkdir()
+        (empty_dir / "readme.unsupported").write_text("noop", encoding="utf-8")
+
+        runner = CliRunner()
+        with (
+            patch("loctran.cli.process_file") as mock_pf,
+            patch("loctran.cli.process_folder") as mock_folder,
+        ):
+            result = runner.invoke(cli_entry, ["translate", str(empty_dir)])
+
+        assert result.exit_code == 1
+        mock_pf.assert_not_called()
+        mock_folder.assert_not_called()
+
+    def test_translate_forwards_source_lang_and_ocr_model_flags(self, tmp_path):
+        from loctran.cli import cli_entry
+
+        src = tmp_path / "doc.pdf"
+        src.write_bytes(b"%PDF-1.4")
+        doc_dir = tmp_path / "out_doc"
+        doc_dir.mkdir()
+
+        runner = CliRunner()
+        with (
+            patch("loctran.cli.process_file", return_value=doc_dir) as mock_pf,
+            patch("loctran.cli.process_folder"),
+        ):
+            result = runner.invoke(
+                cli_entry,
+                [
+                    "translate",
+                    str(src),
+                    "--source-lang",
+                    "ja",
+                    "--ocr-model",
+                    "minicpm-v:latest",
+                    "--use-ai-ocr",
+                ],
+            )
+
+        assert result.exit_code == 0
+        mock_pf.assert_called_once()
+        _, kwargs = mock_pf.call_args
+        assert kwargs["source_lang"] == "ja"
+        assert kwargs["vision_model"] == "minicpm-v:latest"
+        assert kwargs["use_ai_ocr"] is True
+
+    def test_lazy_resolvers_return_real_callables_when_unpatched(self):
+        import loctran.cli as cli_mod
+
+        assert callable(cli_mod._resolve_write_defaults())
+        assert callable(cli_mod._resolve_load_settings())
+        assert callable(cli_mod._resolve_process_file())
+        assert callable(cli_mod._resolve_process_folder())
+        assert callable(cli_mod._resolve_run_doctor())

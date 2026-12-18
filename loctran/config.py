@@ -18,7 +18,16 @@ else:
     except ImportError:
         import tomli as tomllib  # type: ignore[no-redef]
 
-CONFIG_PATH = Path.home() / ".loctran" / "config.toml"
+
+def get_loctran_home() -> Path:
+    """Return the Loctran runtime directory, honouring LOCTRAN_HOME."""
+    override = os.getenv("LOCTRAN_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".loctran"
+
+
+CONFIG_PATH = get_loctran_home() / "config.toml"
 
 DEFAULTS: dict[str, Any] = {
     "ocr_model": DEFAULT_OCR_MODEL,

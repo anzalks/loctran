@@ -1,16 +1,6 @@
-# Copyright 2026 Anzal KS
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# Loctran — Private AI PDF Translator
+# Copyright (C) 2026 Anzal K Shahul
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Integration tests for translate.translate_segments.
 
@@ -1289,3 +1279,903 @@ class TestProcessFolderImageSlide:
 
         assert _norm_model_tag("glm-ocr") == "glm-ocr:latest"
         assert _norm_model_tag("qwen2.5:7b") == "qwen2.5:7b"
+
+
+# ---------------------------------------------------------------------------
+# Tests: TranslateGemma single-turn path, CJK redistribution, AI OCR (Page) cqw
+# ---------------------------------------------------------------------------
+
+
+class TestTranslatorAndRendererRegressions:
+    def test_translategemma_uses_direct_single_turn_prompts(self):
+        from loctran.translate import _translate_chunk
+
+        chunk = [
+            {"id": 0, "text": "Hello world"},
+            {"id": 1, "text": "Privacy first"},
+        ]
+        seen_prompts: list[str] = []
+
+        def fake_chat(model, messages, **kwargs):
+            prompt = messages[0]["content"]
+            seen_prompts.append(prompt)
+            if "Hello world" in prompt:
+                return {"message": {"content": '"Bonjour le monde"'}}
+            return {"message": {"content": "Confidentialite avant tout"}}
+
+        mock_client = MagicMock()
+        mock_client.chat.side_effect = fake_chat
+
+        with patch("loctran.translate._get_translate_client", return_value=mock_client):
+            result = _translate_chunk(
+                chunk, model="translategemma:4b", target_lang="French"
+            )
+
+        assert result == {
+            0: "Bonjour le monde",
+            1: "Confidentialite avant tout",
+        }
+        assert len(seen_prompts) == 2
+        assert all("Input:\n[" not in p for p in seen_prompts)
+        assert all(
+            "You are a professional English (en) to French (fr) translator." in p
+            for p in seen_prompts
+        )
+        assert all("Produce only the French translation" in p for p in seen_prompts)
+        assert any(p.endswith("\n\n\nHello world") for p in seen_prompts)
+        assert any(p.endswith("\n\n\nPrivacy first") for p in seen_prompts)
+
+    def test_cjk_redistribution_slices_across_boxes_without_untranslated_overlay(self):
+        from loctran.render import get_overlay_html
+        from loctran.translate import _redistribute_translation
+
+        # Multi-line group translated to Chinese (zh) without spaces
+        zh_group = [
+            {"text": "Machine learning models", "bbox": [10, 10, 300, 22]},
+            {"text": "run locally on device", "bbox": [10, 34, 300, 22]},
+            {"text": "with zero cloud calls", "bbox": [10, 58, 300, 22]},
+        ]
+        zh_translation = "机器学习模型完全在本地设备上运行无需云端调用"
+        _redistribute_translation(zh_group, zh_translation)
+
+        assert all(s["translation"] for s in zh_group)
+        assert "".join(s["translation"] for s in zh_group) == zh_translation
+
+        html_zh = get_overlay_html(1000, 1000, "slide_1.jpg", zh_group)
+        assert "untranslated" not in html_zh
+        assert "#e53e3e" not in html_zh
+
+        # Japanese (ja) where short translation has fewer chars than boxes (trailing empty slice)
+        ja_group = [
+            {"text": "Long first English line", "bbox": [10, 10, 300, 22]},
+            {"text": "Second English line", "bbox": [10, 34, 300, 22]},
+            {"text": "Third line", "bbox": [10, 58, 200, 22]},
+        ]
+        _redistribute_translation(ja_group, "要約")
+        assert "".join(s["translation"] for s in ja_group) == "要約"
+        assert ja_group[-1]["translation"] == ""
+        assert ja_group[-1].get("redistributed_empty") is True
+
+        html_ja = get_overlay_html(1000, 1000, "slide_1.jpg", ja_group)
+        assert "untranslated" not in html_ja
+        assert "#e53e3e" not in html_ja
+
+    def test_ai_ocr_page_renders_reasonable_cqw_font_size(self):
+        import re
+
+        from loctran.render import get_overlay_html
+
+        seg = {
+            "text": "Full page OCR source text",
+            "translation": "Texte OCR pleine page traduit proprement",
+            "bbox": (0, 0, 1000, 1400),
+            "min_word_height": None,
+            "method": "AI OCR (Page)",
+        }
+        html = get_overlay_html(1000, 1400, "slide_1.jpg", [seg])
+        matches = re.findall(r"font-size:\s*([0-9.]+)cqw", html)
+        assert len(matches) == 1
+        cqw_val = float(matches[0])
+        assert 0.5 <= cqw_val <= 5.0
+
+    def test_cooperative_cancellation_raises_translation_error(self, tmp_path):
+        from loctran.exceptions import TranslationError
+        from loctran.translate import process_folder, translate_segments
+
+        segs = [_segment("Hello"), _segment("World")]
+        with pytest.raises(TranslationError, match="cancelled"):
+            translate_segments(
+                segs,
+                model="translategemma:4b",
+                target_lang="French",
+                cancel_check=lambda: True,
+            )
+
+        (tmp_path / "input_data.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "slide_num": 1,
+                        "image_path": None,
+                        "segments": [{"text": "Hello", "bbox": None}],
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        with (
+            patch("loctran.translate.check_ollama_connection", return_value=True),
+            pytest.raises(TranslationError, match="cancelled"),
+        ):
+            process_folder(
+                tmp_path,
+                "French",
+                "translategemma:4b",
+                cancel_check=lambda: True,
+            )
+
+    def test_overlay_bbox_span_paragraph_guards_and_ocr_font_calibration(self):
+        from loctran.extract import (
+            _merge_paragraph_segments,
+            process_individual_segment,
+        )
+        from loctran.render import get_overlay_html
+        from loctran.translate import _group_segments_into_paragraphs
+
+        # 1. Low-confidence leading/trailing words included in horizontal bbox span
+        segs_out: list[dict] = []
+        words = [
+            {
+                "text": "Le",
+                "left": 12,
+                "top": 20,
+                "width": 18,
+                "height": 16,
+                "conf": 15,
+            },
+            {
+                "text": "document",
+                "left": 35,
+                "top": 20,
+                "width": 80,
+                "height": 16,
+                "conf": 92,
+            },
+            {"text": "!", "left": 118, "top": 20, "width": 8, "height": 16, "conf": 20},
+        ]
+        process_individual_segment(words, segs_out, "page.jpg", False, None)
+        assert len(segs_out) == 1
+        assert segs_out[0]["bbox"][0] == 12
+        assert segs_out[0]["bbox"][2] == (118 + 8) - 12
+
+        # 2. _merge_paragraph_segments preserves colon headings & list items, merges wrapped lines
+        raw_lines = [
+            {
+                "text": "Key Findings:",
+                "bbox": [20, 10, 260, 18],
+                "min_word_height": 18,
+                "method": "Digital",
+            },
+            {
+                "text": "First wrapped body line of the report",
+                "bbox": [20, 34, 280, 18],
+                "min_word_height": 18,
+                "method": "Digital",
+            },
+            {
+                "text": "second wrapped body line of the report",
+                "bbox": [20, 56, 275, 18],
+                "min_word_height": 18,
+                "method": "Digital",
+            },
+            {
+                "text": "- Bullet item stays separate",
+                "bbox": [20, 78, 260, 18],
+                "min_word_height": 18,
+                "method": "Digital",
+            },
+        ]
+        merged = _merge_paragraph_segments(raw_lines)
+        assert len(merged) == 3
+        assert merged[0]["text"] == "Key Findings:"
+        assert merged[1]["line_count"] == 2
+        assert merged[1]["line_height_px"] > 0
+        assert merged[2]["text"].startswith("- Bullet")
+
+        # 3. _group_segments_into_paragraphs keeps line_count > 1 paragraphs standalone
+        groups = _group_segments_into_paragraphs(merged)
+        assert len(groups) == 3
+        assert all(len(g) == 1 for g in groups)
+
+        # 4. get_overlay_html calibrates OCR hOCR font_px (0.86x), keeps Digital exact, adds halo
+        ocr_seg = {
+            "text": "Source",
+            "translation": "Translated",
+            "bbox": [20, 20, 200, 30],
+            "min_word_height": 20,
+            "font_px": 20.0,
+            "method": "Dual-Pass OCR",
+        }
+        dig_seg = {
+            "text": "Source",
+            "translation": "Translated",
+            "bbox": [20, 70, 200, 30],
+            "min_word_height": 20,
+            "font_px": 20.0,
+            "method": "Digital",
+        }
+        overlay_html = get_overlay_html(1000, 1000, "slide_1.jpg", [ocr_seg, dig_seg])
+        assert "font-size: 1.7200cqw;" in overlay_html
+        assert "font-size: 2.0000cqw;" in overlay_html
+        assert "box-shadow: 0 0 0 2px white;" in overlay_html
+
+    def test_single_decode_overlay_sampling_and_client_caching(
+        self, tmp_path, monkeypatch
+    ):
+        from PIL import Image
+
+        import loctran.translate as tr
+        from loctran.render import _sample_bg, get_overlay_html
+
+        img_file = tmp_path / "slide.png"
+        Image.new("RGB", (400, 300), color=(245, 240, 230)).save(img_file)
+
+        segs = [
+            {
+                "text": f"Line {i}",
+                "translation": f"Ligne {i}",
+                "bbox": [20, 20 + i * 40, 200, 24],
+                "min_word_height": 20,
+                "method": "Digital",
+            }
+            for i in range(5)
+        ]
+
+        real_open = Image.open
+        open_calls: list[str] = []
+
+        def spy_open(fp, *args, **kwargs):
+            open_calls.append(str(fp))
+            return real_open(fp, *args, **kwargs)
+
+        with patch("PIL.Image.open", side_effect=spy_open):
+            html = get_overlay_html(400, 300, "images/slide.png", segs, img_file)
+
+        assert len(open_calls) == 1
+        assert "rgb(245,240,230)" in html
+
+        # Direct _sample_bg accepts both open PIL Image and Path
+        with Image.open(img_file) as im_obj:
+            bg1, _ = _sample_bg(im_obj, [20, 20, 100, 20], 400, 300)
+        bg2, _ = _sample_bg(img_file, [20, 20, 100, 20], 400, 300)
+        assert bg1 == bg2 == "rgb(245,240,230)"
+
+        # Persistent _get_translate_client caching + concurrent TranslateGemma chunking
+        fake_ollama = MagicMock()
+        fake_ollama.Client.side_effect = lambda **kw: MagicMock(
+            timeout=kw.get("timeout")
+        )
+        tr._TRANSLATE_CLIENTS.clear()
+        monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+        with patch.object(tr, "_get_ollama", return_value=fake_ollama):
+            c1 = tr._get_translate_client()
+            c2 = tr._get_translate_client()
+        assert c1 is c2
+        assert fake_ollama.Client.call_count == 1
+
+        monkeypatch.setattr(tr, "LOCTRAN_TRANSLATE_WORKERS", 2)
+        chunk = [
+            {"id": 0, "text": "First"},
+            {"id": 1, "text": "Second"},
+            {"id": 2, "text": "Third"},
+        ]
+        mock_chat_client = MagicMock()
+        mock_chat_client.chat.side_effect = lambda model, messages, **kw: {
+            "message": {"content": f"TR:{messages[0]['content'].splitlines()[-1]}"}
+        }
+        with patch.object(tr, "_get_translate_client", return_value=mock_chat_client):
+            out = tr._translate_chunk(chunk, "translategemma:4b", "French")
+        assert out == {0: "TR:First", 1: "TR:Second", 2: "TR:Third"}
+
+    def test_translated_span_resize_observer_and_neighbor_safe_geometry(self, tmp_path):
+        import re
+        from PIL import Image
+
+        from loctran.render import get_overlay_html
+        from loctran.translate import process_folder
+
+        # 1. Centered heading expands symmetrically; neighbor-bounded line never overlaps;
+        # vertical matra clearance expands top/height without crossing adjacent line gap.
+        centered_heading = {
+            "text": "विद्या वाचस्पति",
+            "translation": "Doctor of Philosophy in Physics",
+            "bbox": [400, 100, 200, 24],
+            "min_word_height": 22,
+            "font_px": 22.0,
+            "method": "Dual-Pass OCR",
+        }
+        close_below = {
+            "text": "को एतद् द्वारा",
+            "translation": "is hereby conferred upon",
+            "bbox": [400, 128, 200, 24],
+            "min_word_height": 22,
+            "font_px": 22.0,
+            "method": "Dual-Pass OCR",
+        }
+        left_col = {
+            "text": "दिनांक",
+            "translation": "Date of Conferral of Degree",
+            "bbox": [60, 220, 100, 22],
+            "min_word_height": 20,
+            "font_px": 20.0,
+            "method": "Dual-Pass OCR",
+        }
+        right_neighbor = {
+            "text": "कुलसचिव",
+            "translation": "Registrar",
+            "bbox": [300, 220, 140, 22],
+            "min_word_height": 20,
+            "font_px": 20.0,
+            "method": "Dual-Pass OCR",
+        }
+
+        html = get_overlay_html(
+            1000,
+            1000,
+            "slide_1.jpg",
+            [centered_heading, close_below, left_col, right_neighbor],
+        )
+
+        # Inner .translated-span with margin: auto 0 and zero align-items: center
+        assert 'class="translated-span"' in html
+        assert "margin: auto 0" in html
+        assert "align-items: center" not in html
+        assert "text-align: center" in html
+
+        box_geoms = [
+            tuple(map(float, m))
+            for m in re.findall(
+                r"left:\s*([0-9.]+)%;\s*top:\s*([0-9.]+)%;\s*width:\s*([0-9.]+)%;\s*height:\s*([0-9.]+)%;",
+                html,
+            )
+        ]
+        assert len(box_geoms) == 4
+        (l0, t0, w0, h0), (l1, t1, w1, h1), (l2, t2, w2, h2), (l3, t3, w3, h3) = (
+            box_geoms
+        )
+
+        # Centered heading expanded symmetrically around 50%
+        assert w0 > 20.0
+        assert (l0 + w0 / 2.0) == pytest.approx(50.0, abs=0.05)
+
+        # Vertical matra clearance padded top upward (<10.0%) without colliding with close_below
+        assert t0 < 10.0
+        assert h0 > 2.4
+        assert (t0 + h0) <= t1 + 1e-4
+
+        # Left column expanded rightward into free margin but stopped before right_neighbor
+        assert w2 > 10.0
+        assert (l2 + w2) <= l3 + 1e-4
+
+        # 2. Full HTML report script includes ResizeObserver and document.fonts.ready
+        img_dir = tmp_path / "images"
+        img_dir.mkdir()
+        img = img_dir / "slide_1.png"
+        Image.new("RGB", (400, 300), "white").save(img)
+        (tmp_path / "input_data.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "slide_num": 1,
+                        "image_path": str(img),
+                        "segments": [
+                            {"text": "Hello", "bbox": [20, 20, 100, 24]},
+                        ],
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        mock_client = MagicMock()
+        mock_client.chat.return_value = {"message": {"content": "Bonjour"}}
+        with (
+            patch("loctran.translate.check_ollama_connection", return_value=True),
+            patch("loctran.translate._get_translate_client", return_value=mock_client),
+        ):
+            process_folder(tmp_path, "French", "translategemma:4b")
+
+        report_html = (tmp_path / f"{tmp_path.name}.html").read_text(encoding="utf-8")
+        assert "ResizeObserver" in report_html
+        assert "document.fonts" in report_html
+        assert ".translated-span" in report_html
+
+    def test_border_pixel_clamping_indic_equal_len_expansion_and_allcaps_font_cap(
+        self, tmp_path
+    ):
+        import re
+        from PIL import Image
+
+        from loctran.render import get_overlay_html
+
+        # White 1000x500 certificate page with double gold vertical frame borders
+        # at x=44..47 (~4.5%) and x=952..955 (~95.5%).
+        cert_img = Image.new("RGB", (1000, 500), (255, 255, 255))
+        pix = cert_img.load()
+        assert pix is not None
+        for y in range(500):
+            for bx in (44, 45, 46, 47, 952, 953, 954, 955):
+                pix[bx, y] = (185, 145, 45)
+        cert_path = tmp_path / "gold_bordered_cert.png"
+        cert_img.save(cert_path)
+
+        # 1. Wide single-line heading that would expand to 3%..97% without border clamping
+        wide_heading = {
+            "text": "संस्थान प्रमाणपत्र",
+            "translation": (
+                "TATA INSTITUTE OF FUNDAMENTAL RESEARCH OFFICIAL DOCTORAL "
+                "DEGREE CONVOCATION CERTIFICATE OF EXCELLENCE"
+            ),
+            "bbox": [350, 60, 300, 36],
+            "min_word_height": 34,
+            "font_px": 36.0,
+            "method": "Dual-Pass OCR",
+        }
+        # 2. Equal-codepoint Indic -> Latin name (11 chars -> 11 chars) with narrow
+        # Devanagari raw_w (combining matras) needing unconditional disp_est_w expansion
+        equal_len_name = {
+            "text": "आर्या शर्मा",
+            "translation": "Arya Sharma",
+            "bbox": [373, 180, 254, 68],
+            "min_word_height": 64,
+            "font_px": 80.0,
+            "method": "Dual-Pass OCR",
+        }
+        # 3. Tight ALL-CAPS OCR heading without descenders (raw_h=39, hOCR font_px=50.1)
+        allcaps_heading = {
+            "text": "DOCTOR OF PHILOSOPHY",
+            "translation": "Doctorat en Philosophie",
+            "bbox": [300, 320, 400, 39],
+            "min_word_height": 39,
+            "font_px": 50.1,
+            "method": "Dual-Pass OCR",
+        }
+
+        html = get_overlay_html(
+            1000,
+            500,
+            "images/gold_bordered_cert.png",
+            [wide_heading, equal_len_name, allcaps_heading],
+            cert_path,
+        )
+
+        geoms = [
+            tuple(map(float, m))
+            for m in re.findall(
+                r"left:\s*([0-9.]+)%;\s*top:\s*([0-9.]+)%;\s*width:\s*([0-9.]+)%;\s*height:\s*([0-9.]+)%;",
+                html,
+            )
+        ]
+        cqw_sizes = [float(m) for m in re.findall(r"font-size:\s*([0-9.]+)cqw;", html)]
+        assert len(geoms) == 3
+        assert len(cqw_sizes) == 3
+
+        (l_wide, _, w_wide, _), (l_name, _, w_name, _), _ = geoms
+
+        # Defect A: clamped strictly inside the gold borders (4.7% and 95.2%) with >= 0.7% buffer
+        # so even the 2px (0.2%) halo never touches or erases the vertical frame lines.
+        assert l_wide >= 5.4
+        assert (l_wide + w_wide) <= 94.6
+
+        # Defect B: 'Arya Sharma' (11 chars == len('आर्या शर्मा')) expanded far beyond 25.4% raw_w
+        assert len(equal_len_name["translation"]) == len(equal_len_name["text"]) == 11
+        assert w_name > 45.0
+        assert (l_name + w_name / 2.0) == pytest.approx(50.0, abs=0.05)
+
+        # Defect C: ALL-CAPS heading preserves ~4.31cqw instead of raw_h*0.90 = 3.51cqw shrinkage
+        assert cqw_sizes[2] > 4.2
+
+    def test_bilingual_hindi_english_slide_per_group_same_lang_and_official_prompt(
+        self, tmp_path
+    ):
+        import re
+        from PIL import Image
+
+        from loctran.translate import (
+            _dominant_script_family,
+            _group_segments_into_paragraphs,
+            _infer_source_lang,
+            _text_matches_target_script,
+            process_folder,
+        )
+
+        # 1. Script helpers: strict target-script check, cross-script group guard, source inference
+        assert _dominant_script_family("विद्या वाचस्पति") == "devanagari"
+        assert _dominant_script_family("Doctor of Philosophy") == "latin"
+        assert _text_matches_target_script("Doctor of Philosophy", "en") is True
+        assert _text_matches_target_script("टाटा INSTITUTE", "en") is False
+        assert _text_matches_target_script("TATA\u093f", "en") is False
+        assert _text_matches_target_script("TATA\ufffd", "en") is False
+        assert _text_matches_target_script("विद्या वाचस्पति", "hi") is True
+        assert _text_matches_target_script("机器学习模型", "zh") is True
+        assert _text_matches_target_script("Привет мир", "ru") is True
+
+        assert _infer_source_lang("विद्या वाचस्पति", "en") == ("Hindi", "hi")
+        assert _infer_source_lang("विद्या वाचस्पति", "en", source_hint="mr") == (
+            "Marathi",
+            "mr",
+        )
+        assert _infer_source_lang("東京大学の研究", "en") == ("Japanese", "ja")
+        assert _infer_source_lang("机器学习模型", "en") == ("Chinese", "zh")
+        assert _infer_source_lang("서울대학교", "en") == ("Korean", "ko")
+        assert _infer_source_lang("اللغة العربية", "en") == ("Arabic", "ar")
+        assert _infer_source_lang("Русский текст", "en") == ("Russian", "ru")
+        assert _infer_source_lang("বাংলা ভাষা", "en") == ("Bengali", "bn")
+        assert _infer_source_lang("தமிழ் மொழி", "en") == ("Tamil", "ta")
+        assert _infer_source_lang("Bonjour tout le monde ici", "en") == (
+            "French",
+            "fr",
+        )
+
+        adj_cross_script = [
+            {"text": "भारत सरकार का राष्ट्रीय केंद्र", "bbox": [200, 100, 600, 22]},
+            {
+                "text": "National Centre of the Government of India",
+                "bbox": [200, 126, 600, 22],
+            },
+        ]
+        assert len(_group_segments_into_paragraphs(adj_cross_script)) == 2
+
+        # 2. Bilingual certificate slide: English headers in segments[:5] must NOT trigger
+        # slide-wide same_lang skip of Hindi lines; already-English lines stay uncovered
+        # (same_lang=True) while still clamping adjacent translated boxes!
+        bilingual_dir = tmp_path / "bilingual_cert"
+        img_dir = bilingual_dir / "images"
+        img_dir.mkdir(parents=True)
+        cert_img = img_dir / "slide_1.png"
+        Image.new("RGB", (1000, 600), "white").save(cert_img)
+
+        bilingual_segments = [
+            {
+                "text": "TATA INSTITUTE OF FUNDAMENTAL RESEARCH",
+                "bbox": [180, 40, 640, 30],
+                "min_word_height": 28,
+                "font_px": 30.0,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": (
+                    "National Centre of the Government of India for Nuclear "
+                    "Science and Mathematics and a Deemed to be University"
+                ),
+                "bbox": [140, 82, 720, 44],
+                "min_word_height": 20,
+                "font_px": 20.0,
+                "line_count": 2,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": "टाटा मूलभूत अनुसंधान संस्थान",
+                "bbox": [280, 148, 440, 30],
+                "min_word_height": 28,
+                "font_px": 30.0,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": "विद्या परिषद् की अनुशंसा पर",
+                "bbox": [310, 200, 380, 26],
+                "min_word_height": 24,
+                "font_px": 26.0,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": "आर्या शर्मा",
+                "bbox": [380, 250, 240, 36],
+                "min_word_height": 34,
+                "font_px": 38.0,
+                "method": "Dual-Pass OCR",
+            },
+            # Left Hindi date next to an untouched same_lang=True English neighbor on y=340
+            {
+                "text": "मुंबई - १५ अगस्त",
+                "bbox": [60, 340, 120, 24],
+                "min_word_height": 22,
+                "font_px": 24.0,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": "Official Academic Council Registry Verification Statement",
+                "bbox": [420, 340, 500, 24],
+                "min_word_height": 22,
+                "font_px": 24.0,
+                "method": "Dual-Pass OCR",
+            },
+        ]
+        (bilingual_dir / "input_data.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "slide_num": 1,
+                        "image_path": str(cert_img),
+                        "segments": bilingual_segments,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        prompt_log: list[str] = []
+        tr_map = {
+            "टाटा मूलभूत अनुसंधान संस्थान": "Tata Institute of Fundamental Research",
+            "विद्या परिषद् की अनुशंसा पर": "On the recommendation of the Academic Council",
+            "आर्या शर्मा": "Arya Sharma",
+            "मुंबई - १५ अगस्त": "Mumbai - 15 August Official Conferral Date",
+        }
+
+        def fake_gemma_chat(model, messages, **kwargs):
+            p = messages[0]["content"]
+            prompt_log.append(p)
+            src_line = p.split("\n\n\n", 1)[-1].strip()
+            return {"message": {"content": tr_map.get(src_line, f"EN:{src_line}")}}
+
+        mock_client = MagicMock()
+        mock_client.chat.side_effect = fake_gemma_chat
+
+        with (
+            patch("loctran.translate.check_ollama_connection", return_value=True),
+            patch("loctran.translate._get_translate_client", return_value=mock_client),
+        ):
+            process_folder(bilingual_dir, "English", "translategemma:4b")
+
+        # All 4 Hindi groups were translated via official Hindi (hi) -> English (en) prompt;
+        # the 3 pure-English groups were skipped (same_lang=True)
+        assert len(prompt_log) == 4
+        assert all(
+            "You are a professional Hindi (hi) to English (en) translator." in p
+            and "\n\n\n" in p
+            for p in prompt_log
+        )
+
+        html = (bilingual_dir / f"{bilingual_dir.name}.html").read_text(
+            encoding="utf-8"
+        )
+        assert "Arya Sharma" in html
+        assert "On the recommendation of the Academic Council" in html
+        assert 'class="untranslated-note"' not in html
+        assert "#e53e3e" not in html
+
+        # Already-English segments must NOT have opaque .translated-box overlays
+        assert "Official Academic Council Registry Verification Statement" not in html
+        geoms = [
+            tuple(map(float, m))
+            for m in re.findall(
+                r"left:\s*([0-9.]+)%;\s*top:\s*([0-9.]+)%;\s*width:\s*([0-9.]+)%;\s*height:\s*([0-9.]+)%;",
+                html,
+            )
+        ]
+        assert len(geoms) == 4
+        # Date box (4th rendered box, left=6.0%) expanded rightward (>12%) but stopped
+        # strictly before the uncovered same_lang English neighbor at x=420 (42.0%)!
+        l_date, _, w_date, _ = geoms[3]
+        assert w_date > 12.0
+        assert (l_date + w_date) <= 42.0
+
+        # 3. Pure mono-language English slide -> whole-slide fast path makes 0 LLM calls
+        mono_dir = tmp_path / "mono_en"
+        (mono_dir / "images").mkdir(parents=True)
+        mono_img = mono_dir / "images" / "slide_1.png"
+        Image.new("RGB", (800, 400), "white").save(mono_img)
+        (mono_dir / "input_data.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "slide_num": 1,
+                        "image_path": str(mono_img),
+                        "segments": [
+                            {
+                                "text": (
+                                    "This entire document page is already written "
+                                    "completely in clear English prose without foreign scripts."
+                                ),
+                                "bbox": [50, 50, 700, 30],
+                            }
+                        ],
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        mock_mono_client = MagicMock()
+        with (
+            patch("loctran.translate.check_ollama_connection", return_value=True),
+            patch(
+                "loctran.translate._get_translate_client",
+                return_value=mock_mono_client,
+            ),
+        ):
+            process_folder(mono_dir, "English", "translategemma:4b")
+        mock_mono_client.chat.assert_not_called()
+        mono_html = (mono_dir / f"{mono_dir.name}.html").read_text(encoding="utf-8")
+        assert 'class="translated-box"' not in mono_html
+        assert 'class="untranslated-note"' not in mono_html
+        assert "#e53e3e" not in mono_html
+
+    def test_equal_translation_suppression_and_detached_anusvara_dot_ink_scan(
+        self, tmp_path
+    ):
+        import re
+        from PIL import Image, ImageDraw
+
+        from loctran.render import get_overlay_html
+
+        # 1000x400 white page with detached upper anusvara dots at y=86..88 (12px above
+        # raw_y0=100, beyond pad_y=0.14*36=5.04px) and lower matra ink at y=146..148.
+        page = Image.new("RGB", (1000, 400), (255, 255, 255))
+        draw = ImageDraw.Draw(page)
+        draw.rectangle([420, 86, 424, 88], fill=(20, 20, 20))
+        draw.rectangle([580, 86, 584, 88], fill=(20, 20, 20))
+        draw.rectangle([500, 146, 505, 148], fill=(20, 20, 20))
+        img_file = tmp_path / "cert_dots.png"
+        page.save(img_file)
+
+        segs = [
+            # Logo artifact returned unchanged ('eS' -> 'eS'): suppressed, still clamps neighbors
+            {
+                "text": "eS",
+                "translation": "eS",
+                "bbox": [80, 100, 110, 40],
+                "min_word_height": 38,
+                "font_px": 38.0,
+                "method": "Dual-Pass OCR",
+            },
+            # Hindi heading with detached anusvara dots above y=100 and wide English translation
+            {
+                "text": "टाटा मूलभूत अनुसंधान संस्थान",
+                "translation": (
+                    "TATA INSTITUTE OF FUNDAMENTAL RESEARCH NATIONAL ACADEMIC CENTRE"
+                ),
+                "bbox": [250, 100, 500, 36],
+                "min_word_height": 36,
+                "font_px": 36.0,
+                "method": "Dual-Pass OCR",
+            },
+            # Short English line equal modulo case/whitespace -> suppressed
+            {
+                "text": "DOCTOR  OF  PHILOSOPHY",
+                "translation": "Doctor of Philosophy",
+                "bbox": [300, 220, 400, 38],
+                "min_word_height": 38,
+                "font_px": 48.0,
+                "method": "Dual-Pass OCR",
+            },
+        ]
+
+        html = get_overlay_html(
+            1000, 400, "images/cert_dots.png", segs, img_path=img_file
+        )
+        assert 'class="untranslated-note"' not in html
+        assert ">eS<" not in html
+        assert ">Doctor of Philosophy<" not in html
+
+        geoms = [
+            tuple(map(float, m))
+            for m in re.findall(
+                r"left:\s*([0-9.]+)%;\s*top:\s*([0-9.]+)%;\s*width:\s*([0-9.]+)%;\s*height:\s*([0-9.]+)%;",
+                html,
+            )
+        ]
+        assert len(geoms) == 1
+        left_p, top_p, _width_p, height_p = geoms[0]
+
+        # Suppressed 'eS' logo box [8.0%..19.0%] still acted as a left neighbor barrier (>=19.2%)
+        assert left_p >= 19.2
+        # Detached anusvara dots at y=86 (21.5%) & lower matra at y=148 (37.0%) covered cleanly
+        assert top_p <= 21.1
+        assert (top_p + height_p) >= 37.5
+
+    def test_rtl_alignment_leftward_expansion_cjk_width_and_dark_hover(self, tmp_path):
+        import re
+        from PIL import Image
+
+        from loctran.render import (
+            _estimate_text_em_width,
+            _is_rtl_text,
+            get_overlay_html,
+        )
+        from loctran.translate import process_folder
+
+        # 1. East Asian full-width CJK > Latin width; non-spacing combining marks add 0 em
+        assert (
+            _estimate_text_em_width("こんにちは世界")
+            > _estimate_text_em_width("Hello!!") * 1.6
+        )
+        assert _estimate_text_em_width("कु") == pytest.approx(
+            _estimate_text_em_width("क"), abs=1e-6
+        )
+        assert _is_rtl_text("جامعة العلوم والتكنولوجيا") is True
+        assert _is_rtl_text("שלום עולם") is True
+        assert _is_rtl_text("Tata Institute") is False
+
+        # 2. Right-aligned Arabic source translated to longer Arabic expands LEFTWARD (x0 < 780)
+        # with text-align: right; CJK translation expands wider than 0.62*len.
+        rtl_seg = {
+            "text": "قسم الفيزياء",
+            "translation": "قسم الفيزياء النووية والعلوم الأساسية المتقدمة",
+            "bbox": [780, 60, 160, 30],
+            "min_word_height": 26,
+            "font_px": 26.0,
+            "method": "Dual-Pass OCR",
+        }
+        cjk_seg = {
+            "text": "Summary",
+            "translation": "国立原子力科学数学総合研究大学院大学",
+            "bbox": [60, 140, 110, 28],
+            "min_word_height": 24,
+            "font_px": 24.0,
+            "method": "Dual-Pass OCR",
+        }
+        ar_to_en_right_edge = {
+            "text": "المدير والمسجل",
+            "translation": "Director and Academic Registrar of the Institute",
+            "bbox": [760, 220, 180, 28],
+            "min_word_height": 24,
+            "font_px": 24.0,
+            "method": "Dual-Pass OCR",
+        }
+
+        html = get_overlay_html(
+            1000, 320, "slide_1.jpg", [rtl_seg, cjk_seg, ar_to_en_right_edge]
+        )
+        assert "text-align: right;" in html
+        assert "justify-content: flex-end;" in html
+
+        geoms = [
+            tuple(map(float, m))
+            for m in re.findall(
+                r"left:\s*([0-9.]+)%;\s*top:\s*([0-9.]+)%;\s*width:\s*([0-9.]+)%;\s*height:\s*([0-9.]+)%;",
+                html,
+            )
+        ]
+        assert len(geoms) == 3
+        (l_rtl, _, w_rtl, _), (l_cjk, _, w_cjk, _), (l_ar_en, _, w_ar_en, _) = geoms
+
+        # RTL box expanded leftward into empty space from 78.0% while keeping right edge <= 97%
+        assert l_rtl < 50.0
+        assert w_rtl > 40.0
+        assert (l_rtl + w_rtl) <= 97.01
+
+        # 18 full-width CJK chars @ 24px (2.4% em) -> > 42% width (vs old 18*2.4*0.62 = 26.8%)
+        assert l_cjk == pytest.approx(6.0, abs=0.05)
+        assert w_cjk > 42.0
+
+        # Right-edge Arabic -> English heading also claimed leftward room so it isn't crushed
+        assert l_ar_en < 70.0
+        assert w_ar_en > 27.0
+
+        # 3. Dark-PDF report hover rule keeps sampled dark box colors instead of flashing #fffff0
+        dark_dir = tmp_path / "dark_report"
+        (dark_dir / "images").mkdir(parents=True)
+        dark_img = dark_dir / "images" / "slide_1.png"
+        Image.new("RGB", (400, 200), (18, 16, 22)).save(dark_img)
+        (dark_dir / "input_data.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "slide_num": 1,
+                        "image_path": str(dark_img),
+                        "segments": [{"text": "Bonjour", "bbox": [30, 40, 120, 24]}],
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        mock_client = MagicMock()
+        mock_client.chat.return_value = {"message": {"content": "Hello"}}
+        with (
+            patch("loctran.translate.check_ollama_connection", return_value=True),
+            patch("loctran.translate._get_translate_client", return_value=mock_client),
+        ):
+            process_folder(dark_dir, "English", "translategemma:4b")
+        rep = (dark_dir / f"{dark_dir.name}.html").read_text(encoding="utf-8")
+        assert "background:#fffff0" not in rep
+        assert "rgb(18,16,22)" in rep
+        assert "color: #fff;" in rep

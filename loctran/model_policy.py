@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import ctypes
 import logging
+import os
 import re
+import sys
 from typing import Any
 
-import psutil
-
-from loctran.translate import DEFAULT_MODEL
-
 logger = logging.getLogger("loctran.model_policy")
+DEFAULT_MODEL = "translategemma:4b"
 DEFAULT_OCR_MODEL = "glm-ocr"
 LOW_RESOURCE_MODEL = DEFAULT_MODEL
 
@@ -29,13 +29,50 @@ def _get_ollama() -> Any:
     return ollama
 
 
+class _MemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
 def estimate_system_ram_gb() -> float:
-    """Estimate installed system RAM in GiB.
+    """Estimate installed system RAM in GiB using the Python standard library.
 
     Returns:
-        Total RAM in GiB.
+        Total RAM in GiB (falls back to 8.0 GiB when OS probes are unavailable).
     """
-    return psutil.virtual_memory().total / float(1024**3)
+    if sys.platform == "win32":
+        try:
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None and windll.kernel32.GlobalMemoryStatusEx(
+                ctypes.byref(stat)
+            ):
+                if stat.ullTotalPhys > 0:
+                    return float(stat.ullTotalPhys) / float(1024**3)
+        except Exception:
+            pass
+        return 8.0
+
+    if hasattr(os, "sysconf"):
+        try:
+            page_size = int(os.sysconf("SC_PAGE_SIZE"))
+            phys_pages = int(os.sysconf("SC_PHYS_PAGES"))
+            if page_size > 0 and phys_pages > 0:
+                return (page_size * phys_pages) / float(1024**3)
+        except (ValueError, OSError, TypeError):
+            pass
+
+    return 8.0
 
 
 def normalize_model_tag(name: str) -> str:
@@ -81,6 +118,15 @@ def should_warn_large_model(model_name: str, ram_gb: float) -> bool:
     if size_b is None:
         return False
     return size_b * _RAM_PER_BILLION_PARAMS > ram_gb
+
+
+def is_ollama_reachable() -> bool:
+    """Return True if the Ollama server responds to a model-list probe."""
+    try:
+        _get_ollama().list()
+        return True
+    except Exception:
+        return False
 
 
 def list_local_models() -> list[str]:

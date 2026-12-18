@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import logging
 import os
 import re
@@ -14,6 +15,7 @@ import uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import (
@@ -27,14 +29,15 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from loctran.config import AppSettings, load_settings
+from loctran.config import AppSettings, get_loctran_home, load_settings
 from loctran.model_policy import (
     choose_startup_model,
     ensure_startup_model,
     estimate_system_ram_gb,
+    is_ollama_reachable,
     should_warn_large_model,
 )
 
@@ -60,14 +63,18 @@ def reconfigure_logging() -> None:
     logger.setLevel(level)
 
 
-# F4.13: Runtime dirs in ~/.loctran/ (not repo root / site-packages)
+# F4.13: Runtime dirs in LOCTRAN_HOME (not repo root / site-packages)
 BASE_DIR = Path(__file__).parent.parent.parent
-LOCTRAN_HOME = Path.home() / ".loctran"
+LOCTRAN_HOME = get_loctran_home()
 UPLOAD_DIR = LOCTRAN_HOME / "uploads"
 OUTPUT_DIR = LOCTRAN_HOME / "outputs"
 
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+def _ensure_runtime_dirs() -> None:
+    """Create runtime upload and output directories on demand."""
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
 
 # F4.6: filename sanitization
 _UNSAFE_CHARS = re.compile(r"[^a-zA-Z0-9._\-]")
@@ -101,10 +108,6 @@ _TRANSLATE_KEYWORDS: tuple[str, ...] = (
     "deepseek",
 )
 
-
-# Add paths for local modules
-sys.path.append(str(BASE_DIR))
-sys.path.append(str(Path(__file__).parent))
 
 try:
     from loctran.extraction import process_file
@@ -163,6 +166,8 @@ _ollama_proc: subprocess.Popen | None = None
 
 def _cleanup_stale_uploads(max_age_seconds: int = 86400) -> None:
     """F4.14: Delete upload files older than max_age_seconds (default 24h)."""
+    if not UPLOAD_DIR.exists():
+        return
     cutoff = time.time() - max_age_seconds
     for f in UPLOAD_DIR.iterdir():
         try:
@@ -171,6 +176,29 @@ def _cleanup_stale_uploads(max_age_seconds: int = 86400) -> None:
                 logger.info("Removed stale upload: %s", f.name)
         except Exception as exc:
             logger.warning("Failed to remove stale upload %s: %s", f, exc)
+
+
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    """Return True if callable accepts keyword argument `name`."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return name in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _safe_cleanup_upload(file_path: Path) -> None:
+    """Delete file_path only if it exists inside UPLOAD_DIR."""
+    try:
+        if file_path.exists() and file_path.resolve().is_relative_to(
+            UPLOAD_DIR.resolve()
+        ):
+            file_path.unlink()
+            logger.debug(f"Cleaned up upload file: {file_path}")
+    except Exception as e:
+        logger.warning(f"Failed to cleanup upload file {file_path}: {e}")
 
 
 # --- Background Tasks ---
@@ -212,24 +240,42 @@ def run_pipeline(
     lang: str,
     model: str,
     original_filename: str,
-    output_root: Path = OUTPUT_DIR,
+    output_root: Path | None = None,
     use_ai_ocr: bool = False,
     vision_model: str = "glm-ocr:latest",
     source_lang: str = "auto",  # F5.9
 ):
     """Background task to run extraction and translation."""
+
+    def is_cancelled() -> bool:
+        return (
+            job_id in _cancel_requested
+            or jobs.get(job_id, {}).get("status") == JobStatus.CANCELLED
+        )
+
+    def _mark_cancelled() -> None:
+        _cancel_requested.discard(job_id)
+        if job_id in jobs:
+            jobs[job_id]["status"] = JobStatus.CANCELLED
+            jobs[job_id]["message"] = "Job cancelled"
+            upsert_job(jobs[job_id])
+
     # F4.5: Acquire concurrency slot; check cancel before heavy work
     with _JOB_SEMAPHORE:
-        if job_id in _cancel_requested:
-            _cancel_requested.discard(job_id)
-            if job_id in jobs:
-                jobs[job_id]["status"] = JobStatus.CANCELLED
-                upsert_job(jobs[job_id])
-            return
-
         try:
+            if is_cancelled():
+                _mark_cancelled()
+                return
+
+            _ensure_runtime_dirs()
+            effective_output_root = (
+                output_root if output_root is not None else OUTPUT_DIR
+            )
+            effective_output_root.mkdir(parents=True, exist_ok=True)
 
             def update_progress(msg, percent):
+                if is_cancelled():
+                    return
                 if job_id in jobs:
                     jobs[job_id]["message"] = msg
                     jobs[job_id]["progress"] = percent
@@ -249,15 +295,25 @@ def run_pipeline(
             # F4.16: Always use original filename stem for the output folder
             folder_name = Path(original_filename).stem
 
+            ext_kwargs: dict[str, Any] = {
+                "progress_callback": _ext_progress,
+                "folder_name": folder_name,
+                "use_ai_ocr": use_ai_ocr,
+                "vision_model": vision_model,
+                "source_lang": source_lang,  # F5.9
+            }
+            if _supports_kwarg(process_file, "cancel_check"):
+                ext_kwargs["cancel_check"] = is_cancelled
+
             doc_dir = process_file(
                 file_path,
-                output_root,
-                progress_callback=_ext_progress,
-                folder_name=folder_name,
-                use_ai_ocr=use_ai_ocr,
-                vision_model=vision_model,
-                source_lang=source_lang,  # F5.9
+                effective_output_root,
+                **ext_kwargs,
             )
+
+            if is_cancelled():
+                _mark_cancelled()
+                return
 
             if not doc_dir:
                 raise Exception("Extraction failed to create output directory")
@@ -269,16 +325,22 @@ def run_pipeline(
                 _report_ocr_fallbacks(doc_dir, job_id, update_progress)
 
             # F4.5: check cancel between stages
-            if job_id in _cancel_requested:
-                _cancel_requested.discard(job_id)
-                jobs[job_id]["status"] = JobStatus.CANCELLED
-                upsert_job(jobs[job_id])
+            if is_cancelled():
+                _mark_cancelled()
                 return
 
             jobs[job_id]["status"] = JobStatus.TRANSLATING
             update_progress("Starting translation...", 50)
 
-            process_folder(doc_dir, lang, model, progress_callback=_trans_progress)
+            trans_kwargs: dict[str, Any] = {"progress_callback": _trans_progress}
+            if _supports_kwarg(process_folder, "cancel_check"):
+                trans_kwargs["cancel_check"] = is_cancelled
+
+            process_folder(doc_dir, lang, model, **trans_kwargs)
+
+            if is_cancelled():
+                _mark_cancelled()
+                return
 
             update_progress("All done!", 100)
             jobs[job_id]["status"] = JobStatus.COMPLETED
@@ -287,6 +349,10 @@ def run_pipeline(
             logger.info(f"Job {job_id}: Completed successfully")
 
         except Exception as e:
+            if is_cancelled():
+                logger.info(f"Job {job_id}: Cancelled during execution")
+                _mark_cancelled()
+                return
             logger.error(f"Job {job_id} Failed: {e}", exc_info=True)
             if job_id in jobs:
                 jobs[job_id]["status"] = JobStatus.FAILED
@@ -294,12 +360,7 @@ def run_pipeline(
                 upsert_job(jobs[job_id])
         finally:
             _cancel_requested.discard(job_id)
-            try:
-                if file_path.exists():
-                    os.remove(file_path)
-                    logger.debug(f"Cleaned up upload file: {file_path}")
-            except Exception as e:
-                logger.warning(f"Failed to cleanup upload file {file_path}: {e}")
+            _safe_cleanup_upload(file_path)
 
 
 def run_conversion(
@@ -307,21 +368,39 @@ def run_conversion(
     file_path: Path,
     original_filename: str,
     target_size_str: str,
-    output_root: Path = OUTPUT_DIR,
+    output_root: Path | None = None,
     output_format: str = "pdf",
 ):
     """Background task to run file compression/conversion."""
-    with _JOB_SEMAPHORE:  # F4.5
-        if job_id in _cancel_requested:
-            _cancel_requested.discard(job_id)
-            if job_id in jobs:
-                jobs[job_id]["status"] = JobStatus.CANCELLED
-                upsert_job(jobs[job_id])
-            return
 
+    def is_cancelled() -> bool:
+        return (
+            job_id in _cancel_requested
+            or jobs.get(job_id, {}).get("status") == JobStatus.CANCELLED
+        )
+
+    def _mark_cancelled() -> None:
+        _cancel_requested.discard(job_id)
+        if job_id in jobs:
+            jobs[job_id]["status"] = JobStatus.CANCELLED
+            jobs[job_id]["message"] = "Job cancelled"
+            upsert_job(jobs[job_id])
+
+    with _JOB_SEMAPHORE:  # F4.5
         try:
+            if is_cancelled():
+                _mark_cancelled()
+                return
+
+            _ensure_runtime_dirs()
+            effective_output_root = (
+                output_root if output_root is not None else OUTPUT_DIR
+            )
+            effective_output_root.mkdir(parents=True, exist_ok=True)
 
             def update_progress(msg, percent):
+                if is_cancelled():
+                    return
                 if job_id in jobs:
                     jobs[job_id]["message"] = msg
                     jobs[job_id]["progress"] = percent
@@ -341,16 +420,21 @@ def run_conversion(
                 output_format = f".{output_format}"
 
             output_filename = f"{input_stem}_compressed{output_format}"
-            output_path = output_root / output_filename
+            output_path = effective_output_root / output_filename
 
             update_progress("Compressing...", 50)
 
             result = compress_file(str(file_path), str(output_path), target_size)
 
+            if is_cancelled():
+                _mark_cancelled()
+                return
+
+            actual_output = Path(result.get("output_path", str(output_path)))
             update_progress("All done!", 100)
             jobs[job_id]["status"] = JobStatus.COMPLETED
-            jobs[job_id]["result_path"] = str(output_path)
-            jobs[job_id]["result_url"] = f"/view_file/{job_id}/{output_filename}"
+            jobs[job_id]["result_path"] = str(actual_output)
+            jobs[job_id]["result_url"] = f"/view_file/{job_id}/{actual_output.name}"
 
             jobs[job_id]["stats"] = {
                 "original": format_size(result["original_size"]),
@@ -367,6 +451,10 @@ def run_conversion(
             )
 
         except Exception as e:
+            if is_cancelled():
+                logger.info(f"Job {job_id}: Cancelled during conversion")
+                _mark_cancelled()
+                return
             logger.error(f"Job {job_id} Failed: {e}", exc_info=True)
             if job_id in jobs:
                 jobs[job_id]["status"] = JobStatus.FAILED
@@ -374,12 +462,7 @@ def run_conversion(
                 upsert_job(jobs[job_id])
         finally:
             _cancel_requested.discard(job_id)
-            try:
-                if file_path.exists():
-                    os.remove(file_path)
-                    logger.debug(f"Cleaned up upload file: {file_path}")
-            except Exception as e:
-                logger.warning(f"Failed to cleanup upload file {file_path}: {e}")
+            _safe_cleanup_upload(file_path)
 
 
 # --- Lifecycle Helpers ---
@@ -497,9 +580,12 @@ def _start_ollama_if_needed() -> None:
     ollama_host = os.getenv("OLLAMA_HOST", "")
 
     try:
-        is_running = check_ollama_connection(startup_model)
+        is_running = bool(check_ollama_connection(startup_model))
     except Exception:
         is_running = False
+    else:
+        if not is_running:
+            is_running = is_ollama_reachable()
 
     if is_running:
         ollama_was_preexisting = True
@@ -559,7 +645,7 @@ def check_ai_engine():
     startup_state = ensure_startup_model(
         default_model=SETTINGS.default_model,
         low_resource_model=SETTINGS.low_resource_model,
-        ocr_model="",
+        ocr_model=SETTINGS.ocr_model,
     )
     if startup_state.get("warning"):
         logger.warning("%s", startup_state["warning"])
@@ -613,6 +699,7 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Server starting up...")
 
+    _ensure_runtime_dirs()
     init_db()
 
     # F4.2: Mark non-terminal jobs from previous run as FAILED (zombie recovery)
@@ -670,17 +757,58 @@ app.add_middleware(
 )
 
 
-# Content Security Policy
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_STATE_CHANGING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+
+
+@app.middleware("http")
+async def enforce_same_origin(request: Request, call_next):
+    """Reject cross-origin and cross-site state-changing or dialog requests."""
+    if (
+        request.method in _STATE_CHANGING_METHODS
+        or request.url.path == "/choose_folder"
+    ):
+        origin = request.headers.get("origin")
+        if origin is not None:
+            origin_host = (urlparse(origin).hostname or "").lower()
+            req_host = (request.url.hostname or "").lower()
+            same_host = bool(origin_host) and origin_host == req_host
+            same_loopback = origin_host in _LOOPBACK_HOSTS and req_host in (
+                _LOOPBACK_HOSTS | {"testserver"}
+            )
+            if not (same_host or same_loopback):
+                return JSONResponse(
+                    {"detail": "Cross-origin request denied"}, status_code=403
+                )
+
+        sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return JSONResponse(
+                {"detail": "Cross-site request denied"}, status_code=403
+            )
+
+    return await call_next(request)
+
+
+# Security Headers & Content Security Policy
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    script_src = (
+        "script-src 'self' 'unsafe-inline'; "
+        if request.url.path.startswith("/view/")
+        else "script-src 'self'; "
+    )
     # F5.8: removed Google Fonts hosts (fonts are now system/bundled)
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         "img-src 'self' data:; "
         "style-src 'self' 'unsafe-inline'; "
         "font-src 'self'; "
-        "script-src 'self' 'unsafe-inline'; "
+        f"{script_src}"
         "connect-src 'self' ws: wss:;"
     )
     return response
@@ -726,6 +854,7 @@ async def upload_file(file: UploadFile = File(...)):
     if ext not in [".pdf", ".jpg", ".jpeg", ".png", ".txt"]:
         raise HTTPException(400, "Invalid file type. Only PDF, JPG, PNG, TXT allowed.")
 
+    _ensure_runtime_dirs()
     file_id = str(uuid.uuid4())
     file_path = UPLOAD_DIR / f"{file_id}_{safe_name}"
 
@@ -832,6 +961,37 @@ def choose_folder(prompt: str = "Choose where to save"):
         DIALOG_OPEN = False
 
 
+def _validate_source_file(saved_path: str) -> Path:
+    """Ensure saved_path is an existing file inside UPLOAD_DIR."""
+    src = Path(saved_path)
+    if not src.is_file():
+        raise HTTPException(400, "Source file not found")
+    if not src.resolve().is_relative_to(UPLOAD_DIR.resolve()):
+        raise HTTPException(
+            403, "Source file must be inside the server upload directory"
+        )
+    return src
+
+
+def _resolve_output_root(output_path: Optional[str], default_subdir: str) -> Path:
+    """Validate user-supplied output_path or return default output directory."""
+    if output_path is not None and output_path != "":
+        try:
+            resolved = Path(output_path).expanduser().resolve()
+        except Exception:
+            raise HTTPException(400, "Invalid output directory")
+        if (
+            not resolved.exists()
+            or not resolved.is_dir()
+            or resolved == Path(resolved.anchor)
+        ):
+            raise HTTPException(400, "Invalid output directory")
+        return resolved
+    output_root = Path.home() / "Documents" / default_subdir
+    output_root.mkdir(parents=True, exist_ok=True)
+    return output_root
+
+
 @app.post("/process")
 def start_process(
     filename: str,
@@ -848,14 +1008,7 @@ def start_process(
     job_id = str(uuid.uuid4())
 
     # --- File validation ---
-    if not Path(saved_path).exists():
-        raise HTTPException(400, "Source file not found")
-    resolved = Path(saved_path).resolve()
-    if not resolved.is_relative_to(UPLOAD_DIR.resolve()):
-        logger.warning(
-            "saved_path %s is outside UPLOAD_DIR; allowing for local use",
-            saved_path,
-        )
+    src_path = _validate_source_file(saved_path)
 
     # Vision model validation
     vision_name_lower = vision_model.lower()
@@ -894,22 +1047,19 @@ def start_process(
         )
 
     # --- Determine Output Root ---
-    if output_path and Path(output_path).exists():
-        output_root = Path(output_path)
-    else:
-        output_root = Path.home() / "Documents" / "Loctran_Translations"
-        output_root.mkdir(parents=True, exist_ok=True)
+    output_root = _resolve_output_root(output_path, "Loctran_Translations")
 
     msg = f"Queued (Saving to {output_root})"
 
     jobs[job_id] = {
         "id": job_id,
+        "job_type": "translate",
         "filename": filename,
         "status": JobStatus.QUEUED,
         "progress": 0,
         "message": msg,
         "result_url": None,
-        "result_path": str(output_root / Path(filename).stem),
+        "result_path": None,
         "created_at": time.time(),
     }
     upsert_job(jobs[job_id])  # F4.3: persist at creation
@@ -917,7 +1067,7 @@ def start_process(
     background_tasks.add_task(
         run_pipeline,
         job_id,
-        Path(saved_path),
+        src_path,
         lang,
         model,
         filename,
@@ -944,31 +1094,22 @@ def start_conversion(
     job_id = str(uuid.uuid4())
 
     # Validation
-    if not Path(saved_path).exists():
-        raise HTTPException(400, "Source file not found")
-    if not Path(saved_path).resolve().is_relative_to(UPLOAD_DIR.resolve()):
-        logger.warning(
-            "saved_path %s is outside UPLOAD_DIR; allowing for local use",
-            saved_path,
-        )
+    src_path = _validate_source_file(saved_path)
 
     # Determine Output Root
-    if output_path and Path(output_path).exists():
-        output_root = Path(output_path)
-    else:
-        output_root = Path.home() / "Documents" / "Loctran_Conversions"
-        output_root.mkdir(parents=True, exist_ok=True)
+    output_root = _resolve_output_root(output_path, "Loctran_Conversions")
 
     msg = f"Queued (Saving to {output_root})"
 
     jobs[job_id] = {
         "id": job_id,
+        "job_type": "convert",
         "filename": filename,
         "status": JobStatus.QUEUED,
         "progress": 0,
         "message": msg,
         "result_url": None,
-        "result_path": str(output_root),
+        "result_path": None,
         "created_at": time.time(),
     }
     upsert_job(jobs[job_id])  # F4.3: persist at creation
@@ -976,7 +1117,7 @@ def start_conversion(
     background_tasks.add_task(
         run_conversion,
         job_id,
-        Path(saved_path),
+        src_path,
         filename,
         target_size,
         output_root,
@@ -1223,11 +1364,17 @@ def view_result_file(job_id: str, relative_path: str):
     if job_id not in jobs:
         raise HTTPException(404, "Job not found")
 
+    if jobs[job_id].get("job_type") == "convert":
+        raise HTTPException(403, "Access denied")
+
     result_path_str = jobs[job_id].get("result_path")
     if not result_path_str:
         raise HTTPException(404, "Result path not found")
 
     base_dir = Path(result_path_str).resolve()
+    if not base_dir.is_dir():
+        raise HTTPException(403, "Access denied")
+
     try:
         file_path = (base_dir / relative_path).resolve()
     except Exception:

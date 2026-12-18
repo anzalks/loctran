@@ -7,16 +7,62 @@ import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 import click
-from rich.console import Console
 
-from loctran.config import load_settings, write_defaults
-from loctran.diagnostics import run_doctor
-from loctran.extraction import process_file
-from loctran.translate import BATCH_SIZE, DEFAULT_LANG, DEFAULT_MODEL, process_folder
+DEFAULT_MODEL = "translategemma:4b"
+DEFAULT_LANG = "English"
+BATCH_SIZE = 5
 
-console = Console()
+# Lazy-imported callables kept as module attributes so unit tests patching
+# ``loctran.cli.process_file`` (etc.) continue to work without importing heavy
+# libraries (PIL, pypdfium2, pydantic, langdetect) at CLI startup.
+process_file: Any = None
+process_folder: Any = None
+run_doctor: Any = None
+load_settings: Any = None
+write_defaults: Any = None
+
+
+def _resolve_write_defaults() -> Any:
+    if write_defaults is not None:
+        return write_defaults
+    from loctran.config import write_defaults as _wd
+
+    return _wd
+
+
+def _resolve_load_settings() -> Any:
+    if load_settings is not None:
+        return load_settings
+    from loctran.config import load_settings as _ls
+
+    return _ls
+
+
+def _resolve_process_file() -> Any:
+    if process_file is not None:
+        return process_file
+    from loctran.extraction import process_file as _pf
+
+    return _pf
+
+
+def _resolve_process_folder() -> Any:
+    if process_folder is not None:
+        return process_folder
+    from loctran.translate import process_folder as _pfold
+
+    return _pfold
+
+
+def _resolve_run_doctor() -> Any:
+    if run_doctor is not None:
+        return run_doctor
+    from loctran.diagnostics import run_doctor as _rd
+
+    return _rd
 
 
 def _wait_for_server(url: str, retries: int = 40, delay: float = 0.25) -> bool:
@@ -31,6 +77,9 @@ def _wait_for_server(url: str, retries: int = 40, delay: float = 0.25) -> bool:
     return False
 
 
+_SUPPORTED_INPUT_EXTS: tuple[str, ...] = (".pdf", ".jpg", ".jpeg", ".png", ".txt")
+
+
 def _run_translate(
     input_path: str,
     lang: str,
@@ -41,6 +90,7 @@ def _run_translate(
     extract_only: bool,
     force_ocr: bool,
     use_ai_ocr: bool,
+    source_lang: str = "auto",
 ) -> int:
     """Run extraction and optional translation for a file or folder."""
     resolved_input = Path(input_path).resolve()
@@ -52,21 +102,54 @@ def _run_translate(
     else:
         output_dir = resolved_input / "outputs"
 
-    doc_dir = process_file(
-        resolved_input,
-        output_dir,
-        force_ocr=force_ocr,
-        use_ai_ocr=use_ai_ocr,
-        vision_model=vision_model,
-    )
-    if not doc_dir:
-        console.print("[red]Extraction failed. Aborting pipeline.[/red]")
+    if resolved_input.is_dir():
+        targets = sorted(
+            p
+            for p in resolved_input.iterdir()
+            if p.is_file() and p.suffix.lower() in _SUPPORTED_INPUT_EXTS
+        )
+        if not targets:
+            click.secho(
+                f"No supported files ({', '.join(_SUPPORTED_INPUT_EXTS)}) "
+                f"found in {resolved_input}.",
+                fg="red",
+            )
+            return 1
+    else:
+        targets = [resolved_input]
+
+    pf_fn = _resolve_process_file()
+    pfold_fn = _resolve_process_folder() if not extract_only else None
+
+    failed = 0
+    for target in targets:
+        doc_dir = pf_fn(
+            target,
+            output_dir,
+            force_ocr=force_ocr,
+            use_ai_ocr=use_ai_ocr,
+            vision_model=vision_model,
+            source_lang=source_lang,
+        )
+        if not doc_dir:
+            click.secho(f"Extraction failed for {target.name}.", fg="red")
+            failed += 1
+            continue
+
+        if not extract_only and pfold_fn is not None:
+            pfold_fn(doc_dir, lang, model, batch_size=batch_size)
+
+    if failed:
+        if len(targets) == 1:
+            click.secho("Extraction failed. Aborting pipeline.", fg="red")
+        else:
+            click.secho(
+                f"Completed with {failed}/{len(targets)} failed file(s).",
+                fg="red",
+            )
         return 1
 
-    if not extract_only:
-        process_folder(doc_dir, lang, model, batch_size=batch_size)
-
-    console.print("[green]Pipeline complete.[/green]")
+    click.secho("Pipeline complete.", fg="green")
     return 0
 
 
@@ -75,7 +158,7 @@ def _run_translate(
 @click.pass_context
 def cli_entry(ctx: click.Context, debug: bool) -> None:
     """Loctran command-line interface."""
-    write_defaults()
+    _resolve_write_defaults()()
     if debug:
         os.environ["LOCTRAN_DEBUG"] = "1"
     ctx.ensure_object(dict)
@@ -109,7 +192,7 @@ def serve(
     port: int | None,
 ) -> None:
     """Run the local web UI server."""
-    settings = load_settings()
+    settings = _resolve_load_settings()()
     effective_port = port or settings.port
     auto_open = (not no_browser) and settings.auto_open_browser
     os.environ["LOCTRAN_DESKTOP_MODE"] = "1" if desktop else "0"
@@ -128,14 +211,15 @@ def serve(
         server_thread.start()
 
         base_url = f"http://{host}:{effective_port}"
-        console.print(f"[green]Loctran server started:[/green] {base_url}")
+        click.echo(f"{click.style('Loctran server started:', fg='green')} {base_url}")
 
         if auto_open:
             if _wait_for_server(base_url):
                 webbrowser.open(base_url)
             else:
-                console.print(
-                    "[yellow]Server health check did not respond before browser open timeout.[/yellow]"
+                click.secho(
+                    "Server health check did not respond before browser open timeout.",
+                    fg="yellow",
                 )
 
         while server_thread.is_alive():
@@ -152,7 +236,14 @@ def serve(
 @cli_entry.command("translate")
 @click.argument("input_path", type=click.Path(exists=True, path_type=str))
 @click.option("--lang", default=None, help="Target language.")
-@click.option("--model", default=None, help="Ollama model.")
+@click.option(
+    "--source-lang",
+    default="auto",
+    show_default=True,
+    help="Source language ISO code or name (or 'auto').",
+)
+@click.option("--model", default=None, help="Ollama translation model.")
+@click.option("--ocr-model", default=None, help="Ollama vision OCR model.")
 @click.option(
     "--output",
     type=click.Path(path_type=str),
@@ -173,7 +264,9 @@ def translate_command(
     ctx: click.Context,
     input_path: str,
     lang: str | None,
+    source_lang: str,
     model: str | None,
+    ocr_model: str | None,
     output: str | None,
     batch_size: int | None,
     extract_only: bool,
@@ -181,7 +274,7 @@ def translate_command(
     use_ai_ocr: bool,
 ) -> None:
     """Translate a file or folder using local OCR + Ollama."""
-    settings = load_settings()
+    settings = _resolve_load_settings()()
     resolved_lang = lang or settings.default_lang or DEFAULT_LANG
     settings_translation_model = getattr(settings, "translation_model", None)
     if not isinstance(settings_translation_model, str):
@@ -194,6 +287,7 @@ def translate_command(
     resolved_model = (
         model or settings_translation_model or settings_default_model or DEFAULT_MODEL
     )
+    resolved_ocr_model = ocr_model or settings.ocr_model
     resolved_batch_size = batch_size or settings.batch_size or BATCH_SIZE
 
     try:
@@ -201,12 +295,13 @@ def translate_command(
             input_path=input_path,
             lang=resolved_lang,
             model=resolved_model,
-            vision_model=settings.ocr_model,
+            vision_model=resolved_ocr_model,
             output=output,
             batch_size=resolved_batch_size,
             extract_only=extract_only,
             force_ocr=force_ocr,
             use_ai_ocr=use_ai_ocr,
+            source_lang=source_lang,
         )
     except Exception as exc:
         if ctx.obj.get("debug"):
@@ -218,7 +313,7 @@ def translate_command(
 @cli_entry.command("doctor")
 def doctor_command() -> None:
     """Run environment diagnostics for dependencies and models."""
-    raise SystemExit(run_doctor())
+    raise SystemExit(_resolve_run_doctor()())
 
 
 if __name__ == "__main__":

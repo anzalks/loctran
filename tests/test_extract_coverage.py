@@ -156,6 +156,30 @@ class TestIsoToTesseractLang:
 
         assert ext._iso_to_tesseract_lang("fr") == "fra"
         assert ext._iso_to_tesseract_lang("ja") == "jpn"
+        assert ext._iso_to_tesseract_lang("fa") == "fas"
+        assert ext._iso_to_tesseract_lang("id") == "ind"
+        assert ext._iso_to_tesseract_lang("en") == "eng"
+
+    def test_display_language_names(self):
+        import loctran.extract as ext
+
+        assert ext._iso_to_tesseract_lang("French") == "fra"
+        assert ext._iso_to_tesseract_lang("Japanese") == "jpn"
+        assert ext._iso_to_tesseract_lang("Chinese (Simplified)") == "chi_sim"
+        assert ext._iso_to_tesseract_lang("Chinese (Traditional)") == "chi_tra"
+        assert ext._iso_to_tesseract_lang("Persian") == "fas"
+        assert ext._iso_to_tesseract_lang("Indonesian") == "ind"
+        assert ext._iso_to_tesseract_lang("  French  ") == "fra"
+
+    def test_tesseract_codes_passthrough(self):
+        import loctran.extract as ext
+
+        assert ext._iso_to_tesseract_lang("fra") == "fra"
+        assert ext._iso_to_tesseract_lang("jpn") == "jpn"
+        assert ext._iso_to_tesseract_lang("chi_sim") == "chi_sim"
+        assert ext._iso_to_tesseract_lang("chi_tra") == "chi_tra"
+        assert ext._iso_to_tesseract_lang("fas") == "fas"
+        assert ext._iso_to_tesseract_lang("ind") == "ind"
 
     def test_prefix_match(self):
         import loctran.extract as ext
@@ -166,6 +190,9 @@ class TestIsoToTesseractLang:
         import loctran.extract as ext
 
         assert ext._iso_to_tesseract_lang("xx") is None
+        assert ext._iso_to_tesseract_lang("Klingon") is None
+        assert ext._iso_to_tesseract_lang("") is None
+        assert ext._iso_to_tesseract_lang("   ") is None
 
     def test_normalized(self):
         import loctran.extract as ext
@@ -281,34 +308,30 @@ class TestOcrWithOllamaEdge:
 
 
 class TestPreprocessImage:
-    def test_returns_original_when_cv2_missing(self):
+    def test_returns_original_on_convert_error(self):
         import loctran.extract as ext
 
-        fake_img = MagicMock()
-        with patch.object(ext, "_get_cv2", side_effect=DependencyError("no cv2")):
-            result = ext._preprocess_image(fake_img)
-        assert result is fake_img
+        bad_img = MagicMock()
+        bad_img.convert.side_effect = RuntimeError("corrupt bitmap")
+        assert ext._preprocess_image(bad_img) is bad_img
 
-    def test_preprocesses_when_cv2_available(self):
+    def test_pure_pillow_adaptive_threshold_produces_binary_l_image(self):
         import loctran.extract as ext
 
-        from PIL import Image
+        from PIL import Image, ImageDraw
 
-        img = Image.new("RGB", (100, 50), color="white")
+        img = Image.new("RGB", (120, 60), color=(250, 250, 250))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([40, 20, 80, 40], fill=(15, 15, 15))
 
-        fake_cv2 = MagicMock()
-        fake_cv2.COLOR_RGB2GRAY = 6
-        fake_cv2.ADAPTIVE_THRESH_GAUSSIAN_C = 1
-        fake_cv2.THRESH_BINARY = 0
-        import numpy as np
-
-        gray = np.zeros((50, 100), dtype=np.uint8)
-        fake_cv2.cvtColor.return_value = gray
-        fake_cv2.adaptiveThreshold.return_value = gray
-
-        with patch.object(ext, "_get_cv2", return_value=fake_cv2):
+        with patch.object(
+            ext, "_get_cv2", side_effect=AssertionError("cv2 must not be used")
+        ):
             result = ext._preprocess_image(img)
-        assert result is not None
+
+        assert result.mode == "L"
+        assert result.getpixel((5, 5)) == 255
+        assert result.getpixel((60, 30)) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -783,6 +806,254 @@ class TestGetSegmentsHybridBranches:
 
         assert fake_pytess.image_to_data.call_count >= 2
 
+    def test_unrecognised_source_lang_falls_back_to_auto_detect(self, tmp_path):
+        import loctran.extract as ext
+
+        from PIL import Image
+
+        ip = self._img(tmp_path)
+        texts = [f"mot{i}" for i in range(35)]
+        data = self._make_data(
+            texts,
+            [10 * i for i in range(35)],
+            [20] * 35,
+            [40] * 35,
+            [15] * 35,
+            [90] * 35,
+        )
+        rerun_data = self._make_data(
+            ["Bonjour", "monde"],
+            [10, 80],
+            [20, 20],
+            [50, 50],
+            [15, 15],
+            [90, 85],
+        )
+        fake_pytess = MagicMock()
+        fake_pytess.Output.DICT = "dict"
+        fake_pytess.image_to_data.side_effect = [
+            data,
+            rerun_data,
+            self._empty_data(),
+        ]
+
+        mock_detect = MagicMock()
+        mock_detect.return_value = [MagicMock(lang="fr")]
+
+        with (
+            patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
+            patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch("loctran.extract.detect_langs", mock_detect),
+            patch.object(ext, "_get_tesseract_langs", return_value={"eng", "fra"}),
+            patch("loctran.extract.logger") as mock_logger,
+        ):
+            segs = ext.get_segments_hybrid(ip, source_lang="Klingon")
+
+        mock_logger.warning.assert_called()
+        mock_detect.assert_called_once()
+        assert fake_pytess.image_to_data.call_count >= 2
+        rerun_langs = [
+            c.kwargs.get("lang") for c in fake_pytess.image_to_data.call_args_list
+        ]
+        assert "fra+eng" in rerun_langs
+        assert any("Bonjour" in s["text"] for s in segs)
+
+    def test_single_pass_hocr_parses_words_and_font_px_without_second_call(
+        self, tmp_path
+    ):
+        import loctran.extract as ext
+
+        from PIL import Image
+
+        ip = self._img(tmp_path, w=400, h=120)
+        word_spans = "".join(
+            f"<span class='ocrx_word' title='bbox {10 + i * 10} 20 {18 + i * 10} 40; x_wconf 94'>w{i}</span> "
+            for i in range(32)
+        )
+        hocr_xml = (
+            "<div class='ocr_page'>"
+            f"<span class='ocr_line' title='bbox 10 20 340 40; x_size 21.5'>{word_spans}</span>"
+            "</div>"
+        )
+        fake_pytess = MagicMock()
+        fake_pytess.Output.DICT = "dict"
+        fake_pytess.image_to_pdf_or_hocr.return_value = hocr_xml.encode("utf-8")
+
+        with (
+            patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
+            patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch.object(ext, "_hocr_line_sizes") as spy_second_hocr,
+        ):
+            segs = ext.get_segments_hybrid(ip, source_lang="en")
+
+        assert len(segs) == 1
+        assert segs[0]["font_px"] == 21.5
+        fake_pytess.image_to_data.assert_not_called()
+        spy_second_hocr.assert_not_called()
+
+    def test_auto_detects_devanagari_via_osd_and_reruns_bilingual_hin_eng(
+        self, tmp_path
+    ):
+        import loctran.extract as ext
+
+        from PIL import Image
+
+        ip = self._img(tmp_path, w=400, h=120)
+        # Initial eng pass yields low-confidence Latin gibberish on Devanagari glyphs
+        low_conf_eng = self._make_data(
+            [f"clc{i}" for i in range(12)],
+            [10 + i * 25 for i in range(12)],
+            [20] * 12,
+            [20] * 12,
+            [18] * 12,
+            [42] * 12,
+        )
+        bilingual_hocr = (
+            "<div class='ocr_page'>"
+            "<span class='ocr_line' title='bbox 10 20 320 44; x_size 24.0'>"
+            "<span class='ocrx_word' title='bbox 10 20 90 44; x_wconf 93'>विद्या</span> "
+            "<span class='ocrx_word' title='bbox 96 20 180 44; x_wconf 95'>वाचस्पति</span> "
+            "<span class='ocrx_word' title='bbox 190 20 320 44; x_wconf 96'>TIFR</span>"
+            "</span></div>"
+        )
+
+        seen_langs: list[str | None] = []
+
+        def fake_hocr(img_obj, lang=None, extension="hocr"):
+            seen_langs.append(lang)
+            if lang == "hin+eng":
+                return bilingual_hocr
+            return b""
+
+        fake_pytess = MagicMock()
+        fake_pytess.Output.DICT = "dict"
+        fake_pytess.image_to_pdf_or_hocr.side_effect = fake_hocr
+        fake_pytess.image_to_data.return_value = low_conf_eng
+        fake_pytess.image_to_osd.return_value = {
+            "rotate": 0,
+            "script": "Devanagari",
+        }
+
+        with (
+            patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
+            patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch.object(
+                ext, "_get_tesseract_langs", return_value={"eng", "hin", "fra"}
+            ),
+        ):
+            segs = ext.get_segments_hybrid(ip, source_lang="auto")
+
+        assert "hin+eng" in seen_langs
+        joined = " ".join(s["text"] for s in segs)
+        assert "विद्या" in joined and "TIFR" in joined
+
+    def test_bilingual_low_conf_crop_osd_detects_devanagari_when_full_page_votes_latin(
+        self, tmp_path
+    ):
+        import loctran.extract as ext
+
+        from PIL import Image, ImageDraw
+
+        # Draw dark ink in both Hindi bands (y=45..67, y=320..342) AND interleaved
+        # English band (x=50..520, y=190..212) to verify high_ws white-masking (#62/#63)
+        page_im = Image.new("RGB", (600, 400), (255, 255, 255))
+        draw = ImageDraw.Draw(page_im)
+        draw.rectangle([60, 45, 330, 67], fill=(15, 15, 15))
+        draw.rectangle([50, 190, 520, 212], fill=(15, 15, 15))
+        draw.rectangle([60, 320, 330, 342], fill=(15, 15, 15))
+        ip_path = tmp_path / "interleaved_bilingual.png"
+        page_im.save(ip_path)
+        ip = str(ip_path)
+
+        # Mixed bilingual page: 8 high-conf English words sandwiched vertically between
+        # 8 low-conf Hindi-as-ASCII gibberish words across top and bottom bands.
+        texts = (
+            [f"gib{i}" for i in range(4)]
+            + [
+                "TATA",
+                "INSTITUTE",
+                "OF",
+                "FUNDAMENTAL",
+                "RESEARCH",
+                "DOCTOR",
+                "OF",
+                "PHILOSOPHY",
+            ]
+            + [f" low{i}" for i in range(4)]
+        )
+        lefts = (
+            [60 + i * 70 for i in range(4)]
+            + [50 + i * 60 for i in range(8)]
+            + [60 + i * 70 for i in range(4)]
+        )
+        tops = [45] * 4 + [190] * 8 + [320] * 4
+        widths = [55] * 4 + [50] * 8 + [55] * 4
+        heights = [22] * 16
+        confs = [38] * 4 + [94] * 8 + [41] * 4
+        mixed_eng_pass = self._make_data(texts, lefts, tops, widths, heights, confs)
+
+        bilingual_hocr = (
+            "<div class='ocr_page'>"
+            "<span class='ocr_line' title='bbox 50 40 520 70; x_size 26.0'>"
+            "<span class='ocrx_word' title='bbox 50 40 160 70; x_wconf 94'>टाटा</span> "
+            "<span class='ocrx_word' title='bbox 170 40 320 70; x_wconf 95'>मूलभूत</span> "
+            "<span class='ocrx_word' title='bbox 330 40 520 70; x_wconf 93'>अनुसंधान</span>"
+            "</span>"
+            "<span class='ocr_line' title='bbox 50 185 540 215; x_size 24.0'>"
+            "<span class='ocrx_word' title='bbox 50 185 260 215; x_wconf 96'>DOCTOR</span> "
+            "<span class='ocrx_word' title='bbox 270 185 540 215; x_wconf 97'>PHILOSOPHY</span>"
+            "</span></div>"
+        )
+
+        seen_langs: list[str | None] = []
+        seen_osd_sizes: list[tuple[int, int]] = []
+        seen_configs: list[str | None] = []
+        masked_probe_verified = False
+
+        def fake_hocr(img_obj, lang=None, extension="hocr"):
+            seen_langs.append(lang)
+            if lang == "hin+eng":
+                return bilingual_hocr
+            return b""
+
+        def fake_osd(img_obj, config=None, output_type=None):
+            nonlocal masked_probe_verified
+            seen_osd_sizes.append(img_obj.size)
+            seen_configs.append(config)
+            # First probe is masked.crop((lx0, ly0, lx1, ly1)) where lx0=36, ly0=21:
+            # verify interleaved English ink at page (80, 200) -> crop (44, 179) was
+            # masked white (255,255,255) while Hindi ink at page (80, 55) -> crop (44, 34) stayed dark!
+            if img_obj.size == (313, 345):
+                eng_px = img_obj.getpixel((80 - 36, 200 - 21))
+                hin_px = img_obj.getpixel((80 - 36, 55 - 21))
+                if eng_px == (255, 255, 255) and hin_px == (15, 15, 15):
+                    masked_probe_verified = True
+                    return "Rotate: 0\nScript: Devanagari\nScript confidence: 36.67\n"
+            return {"rotate": 0, "script": "Latin"}
+
+        fake_pytess = MagicMock()
+        fake_pytess.Output.DICT = "dict"
+        fake_pytess.image_to_pdf_or_hocr.side_effect = fake_hocr
+        fake_pytess.image_to_data.return_value = mixed_eng_pass
+        fake_pytess.image_to_osd.side_effect = fake_osd
+
+        with (
+            patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
+            patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch.object(
+                ext, "_get_tesseract_langs", return_value={"eng", "hin", "fra"}
+            ),
+        ):
+            segs = ext.get_segments_hybrid(ip, source_lang="auto")
+
+        # Masked low-confidence crop was probed FIRST with min_characters_to_try=10
+        assert seen_osd_sizes and seen_osd_sizes[0] == (313, 345)
+        assert masked_probe_verified is True
+        assert seen_configs[0] == "-c min_characters_to_try=10"
+        assert "hin+eng" in seen_langs
+        joined = " ".join(s["text"] for s in segs)
+        assert "मूलभूत" in joined and "PHILOSOPHY" in joined
+
     def test_auto_detect_lang_not_installed_warns(self, tmp_path):
         import loctran.extract as ext
 
@@ -963,31 +1234,24 @@ class TestProcessPageBranches:
                 "height": 2,
             },
         ]
-
-        fake_page = MagicMock()
-        fake_page.extract_text.return_value = "x" * 60
-        fake_page.extract_words.return_value = words
-        fake_page.width = 1000
-        fake_page.height = 1000
-
-        fake_pdf = MagicMock()
-        fake_pdf.pages = [fake_page]
-        fake_ctx = MagicMock()
-        fake_ctx.__enter__ = MagicMock(return_value=fake_pdf)
-        fake_ctx.__exit__ = MagicMock(return_value=False)
-
-        fake_pdfplumber = MagicMock()
-        fake_pdfplumber.open.return_value = fake_ctx
-
+        pre_digital = (1000.0, 1000.0, "x" * 60, words, [])
         ocr_segs = [{"text": "OCR text", "bbox": [100, 100, 50, 20]}]
 
         with (
-            patch.object(ext, "_get_pdfplumber", return_value=fake_pdfplumber),
             patch.object(ext, "_get_pillow_image", return_value=Image),
             patch.object(ext, "get_segments_hybrid", return_value=ocr_segs),
         ):
             result = ext.process_page(
-                ("dummy.pdf", str(image_path), 0, False, False, "glm-ocr", "auto")
+                (
+                    "dummy.pdf",
+                    str(image_path),
+                    0,
+                    False,
+                    False,
+                    "glm-ocr",
+                    "auto",
+                    pre_digital,
+                )
             )
 
         assert any("OCR text" in s["text"] for s in result["segments"])
@@ -1040,9 +1304,7 @@ class TestProcessPageBranches:
         ocr_segs = [{"text": "fallback", "bbox": [0, 0, 50, 20]}]
 
         with (
-            patch.object(
-                ext, "_get_pdfplumber", side_effect=RuntimeError("bad plumber")
-            ),
+            patch.object(ext, "_get_pdfium", side_effect=RuntimeError("bad pdfium")),
             patch.object(ext, "get_segments_hybrid", return_value=ocr_segs),
         ):
             result = ext.process_page(
@@ -1054,17 +1316,10 @@ class TestProcessPageBranches:
     def test_outer_exception_sets_error_text(self):
         import loctran.extract as ext
 
-        with (
-            patch.object(
-                ext,
-                "_get_pdfplumber",
-                side_effect=RuntimeError("total failure"),
-            ),
-            patch.object(
-                ext,
-                "get_segments_hybrid",
-                side_effect=RuntimeError("total failure"),
-            ),
+        with patch.object(
+            ext,
+            "get_segments_hybrid",
+            side_effect=RuntimeError("total failure"),
         ):
             result = ext.process_page(
                 ("dummy.pdf", "nonexistent.jpg", 0, False, True, "glm-ocr", "auto")
@@ -1084,42 +1339,34 @@ class TestProcessPageBranches:
             {
                 "text": "Left",
                 "x0": 10,
-                "x1": 40,
+                "x1": 60,
                 "top": 10,
-                "bottom": 22,
-                "height": 12,
+                "bottom": 50,
+                "height": 40,
             },
             {
                 "text": "Right",
                 "x0": 400,
-                "x1": 440,
+                "x1": 600,
                 "top": 10,
-                "bottom": 22,
-                "height": 12,
+                "bottom": 50,
+                "height": 40,
             },
         ]
+        pre_digital = (800.0, 400.0, "x" * 70, words, [])
 
-        fake_page = MagicMock()
-        fake_page.extract_text.return_value = "x" * 70
-        fake_page.extract_words.return_value = words
-        fake_page.width = 800
-        fake_page.height = 400
-
-        fake_pdf = MagicMock()
-        fake_pdf.pages = [fake_page]
-        fake_ctx = MagicMock()
-        fake_ctx.__enter__ = MagicMock(return_value=fake_pdf)
-        fake_ctx.__exit__ = MagicMock(return_value=False)
-
-        fake_pdfplumber = MagicMock()
-        fake_pdfplumber.open.return_value = fake_ctx
-
-        with (
-            patch.object(ext, "_get_pdfplumber", return_value=fake_pdfplumber),
-            patch.object(ext, "_get_pillow_image", return_value=Image),
-        ):
+        with patch.object(ext, "_get_pillow_image", return_value=Image):
             result = ext.process_page(
-                ("dummy.pdf", str(image_path), 0, False, False, "glm-ocr", "auto")
+                (
+                    "dummy.pdf",
+                    str(image_path),
+                    0,
+                    False,
+                    False,
+                    "glm-ocr",
+                    "auto",
+                    pre_digital,
+                )
             )
 
         assert len(result["segments"]) >= 2
@@ -1136,42 +1383,34 @@ class TestProcessPageBranches:
             {
                 "text": "Line1",
                 "x0": 10,
-                "x1": 50,
+                "x1": 90,
                 "top": 10,
-                "bottom": 22,
-                "height": 12,
+                "bottom": 30,
+                "height": 20,
             },
             {
                 "text": "Line2",
                 "x0": 10,
-                "x1": 50,
+                "x1": 90,
                 "top": 40,
-                "bottom": 52,
-                "height": 12,
+                "bottom": 60,
+                "height": 20,
             },
         ]
+        pre_digital = (400.0, 200.0, "x" * 70, words, [])
 
-        fake_page = MagicMock()
-        fake_page.extract_text.return_value = "x" * 70
-        fake_page.extract_words.return_value = words
-        fake_page.width = 400
-        fake_page.height = 200
-
-        fake_pdf = MagicMock()
-        fake_pdf.pages = [fake_page]
-        fake_ctx = MagicMock()
-        fake_ctx.__enter__ = MagicMock(return_value=fake_pdf)
-        fake_ctx.__exit__ = MagicMock(return_value=False)
-
-        fake_pdfplumber = MagicMock()
-        fake_pdfplumber.open.return_value = fake_ctx
-
-        with (
-            patch.object(ext, "_get_pdfplumber", return_value=fake_pdfplumber),
-            patch.object(ext, "_get_pillow_image", return_value=Image),
-        ):
+        with patch.object(ext, "_get_pillow_image", return_value=Image):
             result = ext.process_page(
-                ("dummy.pdf", str(image_path), 0, False, False, "glm-ocr", "auto")
+                (
+                    "dummy.pdf",
+                    str(image_path),
+                    0,
+                    False,
+                    False,
+                    "glm-ocr",
+                    "auto",
+                    pre_digital,
+                )
             )
 
         assert len(result["segments"]) >= 1
@@ -1260,16 +1499,8 @@ class TestProcessFileEdge:
             "image_path": None,
             "lang": "en",
         }
-        pool_mock = MagicMock()
-        pool_mock.__enter__ = lambda s: s
-        pool_mock.__exit__ = MagicMock(return_value=False)
-        pool_mock.imap.return_value = iter([fake_result])
-
         with (
-            patch(
-                "loctran.extract.multiprocessing.Pool",
-                MagicMock(return_value=pool_mock),
-            ),
+            patch("loctran.extract.process_page", return_value=fake_result),
             patch("loctran.extract.detect_langs", return_value=[MagicMock(lang="en")]),
         ):
             result = ext.process_file(src, out)
@@ -1282,35 +1513,36 @@ class TestProcessFileEdge:
         src = tmp_path / "doc.pdf"
         src.write_bytes(b"%PDF-1.4")
         out = tmp_path / "outputs"
-        img = tmp_path / "slide_1.jpg"
-        img.write_bytes(b"\xff\xd8\xff")
+        img1 = tmp_path / "slide_1.jpg"
+        img2 = tmp_path / "slide_2.jpg"
+        img1.write_bytes(b"\xff\xd8\xff")
+        img2.write_bytes(b"\xff\xd8\xff")
 
-        fake_result = {
-            "slide_num": 1,
-            "segments": [{"text": "test", "bbox": [0, 0, 10, 10]}],
-            "full_text": "This is a long enough string for detection to run on it",
-            "image_path": str(img),
-            "lang": "unknown",
-        }
-        pool_mock = MagicMock()
-        pool_mock.__enter__ = lambda s: s
-        pool_mock.__exit__ = MagicMock(return_value=False)
-        pool_mock.imap.return_value = iter([fake_result])
+        def fake_proc_page(task):
+            return {
+                "slide_num": task[2] + 1,
+                "segments": [{"text": "test", "bbox": [0, 0, 10, 10]}],
+                "full_text": "This is a long enough string for detection to run on it",
+                "image_path": task[1],
+                "lang": "unknown",
+            }
 
         with (
-            patch("loctran.extract.rasterize_pdf", return_value=[str(img)]),
+            patch("loctran.extract._probe_pdf_digital_pages", return_value=(None, {})),
             patch(
-                "loctran.extract.multiprocessing.Pool",
-                MagicMock(return_value=pool_mock),
+                "loctran.extract.rasterize_pdf",
+                return_value=[str(img1), str(img2)],
             ),
+            patch("loctran.extract.process_page", side_effect=fake_proc_page),
             patch(
                 "loctran.extract.detect_langs", side_effect=RuntimeError("no detect")
             ),
         ):
-            result = ext.process_file(src, out)
+            result = ext.process_file(src, out, progress_callback=lambda _m, _p: None)
 
         assert result is not None
         data = json.loads((result / "input_data.json").read_text())
+        assert len(data) == 2
         assert data[0]["lang"] == "unknown"
 
     def test_existing_dir_gets_timestamp_suffix(self, tmp_path):
@@ -1405,3 +1637,514 @@ class TestMainEdge:
         call_kwargs = mock_pf.call_args
         assert call_kwargs[1]["source_lang"] == "ja"
         assert call_kwargs[1]["force_ocr"] is True
+
+
+class TestPdfiumAndOsdFallbacks:
+    def test_pdfium_page_size_and_font_size_fallbacks(self):
+        from types import SimpleNamespace
+
+        import loctran.extract as ext
+
+        # get_width / get_height fallback & .width / .height fallback
+        p_wh = SimpleNamespace(get_width=lambda: 595.0, get_height=lambda: 842.0)
+        assert ext._get_pdfium_page_size(p_wh) == (595.0, 842.0)
+        p_attr = SimpleNamespace(width=400, height=600)
+        assert ext._get_pdfium_page_size(p_attr) == (400.0, 600.0)
+
+        # _get_char_font_size via get_textobj().get_font_size() * matrix hypot(c, d)
+        tobj = SimpleNamespace(
+            get_font_size=lambda: 1.0,
+            get_matrix=lambda: SimpleNamespace(c=0.0, d=14.0),
+        )
+        tp_obj = SimpleNamespace(get_textobj=lambda _idx: tobj)
+        assert ext._get_char_font_size(tp_obj, 0) == pytest.approx(14.0)
+
+        # _get_char_font_size via pdfium.raw.FPDFText_GetFontSize fallback
+        fake_raw = SimpleNamespace(FPDFText_GetFontSize=lambda _tp, _idx: 11.5)
+        with patch.object(
+            ext, "_get_pdfium", return_value=SimpleNamespace(raw=fake_raw)
+        ):
+            assert ext._get_char_font_size(SimpleNamespace(), 0) == 11.5
+
+    def test_extract_osd_info_string_output_and_few_words_osd_script_rerun(
+        self, tmp_path
+    ):
+        from PIL import Image
+
+        import loctran.extract as ext
+
+        # String-format OSD fallback when Output.DICT raises TypeError
+        fake_pt = MagicMock()
+        fake_pt.Output.DICT = "dict"
+        fake_pt.image_to_osd.side_effect = [
+            TypeError("no dict"),
+            "Page number: 0\nRotate: 180\nScript: Devanagari\n",
+        ]
+        angle, script = ext._extract_osd_info(fake_pt, "img")
+        assert angle == 180
+        assert script == "Devanagari"
+
+        # Few-words (<10) initial pass triggers OSD script detection + hin+eng rerun
+        ip = tmp_path / "few.jpg"
+        Image.new("RGB", (300, 100), "white").save(ip)
+        few_eng = {
+            "text": ["clc"],
+            "left": [10],
+            "top": [20],
+            "width": [30],
+            "height": [18],
+            "conf": [35],
+        }
+        hin_hocr = (
+            "<div class='ocr_page'>"
+            "<span class='ocr_line' title='bbox 10 20 200 42; x_size 20.0'>"
+            "<span class='ocrx_word' title='bbox 10 20 90 42; x_wconf 95'>भारत</span> "
+            "<span class='ocrx_word' title='bbox 100 20 200 42; x_wconf 94'>सरकार</span>"
+            "</span></div>"
+        )
+        fake_pt2 = MagicMock()
+        fake_pt2.Output.DICT = "dict"
+        fake_pt2.image_to_pdf_or_hocr.side_effect = (
+            lambda _im, lang=None, extension="hocr": (
+                hin_hocr if lang == "hin+eng" else b""
+            )
+        )
+        fake_pt2.image_to_data.return_value = few_eng
+        fake_pt2.image_to_osd.return_value = "Rotate: 0\nScript: Devanagari\n"
+
+        with (
+            patch.object(ext, "_configure_tesseract_path", return_value=fake_pt2),
+            patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch.object(ext, "_get_tesseract_langs", return_value={"eng", "hin"}),
+        ):
+            segs = ext.get_segments_hybrid(str(ip), source_lang="auto")
+
+        assert any("भारत" in s["text"] for s in segs)
+
+
+class TestBrokenToUnicodeAndCrossScriptGuards:
+    def test_has_corrupted_digital_encoding_all_three_signals_and_clean_negatives(self):
+        import loctran.extract as ext
+
+        # Signal A: replacement char \ufffd, raw (cid:...), C0/C1 controls, PUA in word
+        assert ext._has_corrupted_digital_encoding("टाटा मूलभूत अनुसंधान सं\ufffdथान", [])
+        assert ext._has_corrupted_digital_encoding(
+            "Academic Council (cid:14) degree certificate", []
+        )
+        assert ext._has_corrupted_digital_encoding("bad\x01digital\x85layer", [])
+        assert ext._has_corrupted_digital_encoding("सं\ue012थान प्रमाणपत्र", [])
+        assert ext._has_corrupted_digital_encoding("\ue001 item \ue002", [])
+
+        # Signal B: visual-order Indic pre-base matras / matra-after-matra / orphaned signs
+        assert ext._has_corrupted_digital_encoding(
+            "ि&1ा नािभकीय उEािध िकए िनधारRिरत", []
+        )
+        assert ext._has_corrupted_digital_encoding("िकए नािभकीय", [])
+
+        # Signal C: intra-word non-Latin + ASCII letters, symbols, or sandwiched digits
+        assert ext._has_corrupted_digital_encoding(
+            "अंKल कLामक शाMल हमीद को एतद् Pारा", []
+        )
+        assert ext._has_corrupted_digital_encoding("िव&ाान ए&ं )िण*त का रा+,ीय [दान", [])
+        assert ext._has_corrupted_digital_encoding("समि&0&ि&1ालय ि&1ा", [])
+
+        # Clean negatives: logical Unicode Devanagari (including nukta, anusvara,
+        # candrabindu, visarga) + English + standalone Wingdings bullet \uf0b7
+        clean_bilingual = (
+            "टाटा मूलभूत अनुसंधान संस्थान विद्या वाचस्पति की उपाधि प्रदान की जाती है। "
+            "फ़ज़ल अतः चाँद TATA INSTITUTE OF FUNDAMENTAL RESEARCH"
+        )
+        assert not ext._has_corrupted_digital_encoding(clean_bilingual, [])
+        assert not ext._has_corrupted_digital_encoding(
+            "\uf0b7 First slide bullet\n\uf0b7 Second slide bullet",
+            [{"text": "\uf0b7"}, {"text": "First"}, {"text": "bullet"}],
+        )
+
+        # Canonically equivalent NFD two-part Indic vowels (Tamil, Malayalam, Bengali)
+        # must NOT false-positive as matra-after-matra corruption (#72)
+        import unicodedata
+
+        nfd_tamil = unicodedata.normalize("NFD", "கொழும்பு பொறியியல் சொல் கோயில்")
+        nfd_malayalam = unicodedata.normalize("NFD", "കൊച്ചി കോഴിക്കോട്")
+        nfd_bengali = unicodedata.normalize("NFD", "কোলকাতা গৌরব")
+        assert not ext._has_corrupted_digital_encoding(
+            nfd_tamil, [{"text": w} for w in nfd_tamil.split()]
+        )
+        assert not ext._has_corrupted_digital_encoding(nfd_malayalam, [])
+        assert not ext._has_corrupted_digital_encoding(nfd_bengali, [])
+
+    def test_probe_and_process_page_discard_corrupted_digital_layer_for_ocr(
+        self, tmp_path
+    ):
+        from PIL import Image
+
+        import loctran.extract as ext
+
+        pdf_file = tmp_path / "corrupted_cert.pdf"
+        pdf_file.write_bytes(b"%PDF-1.4")
+        img_file = tmp_path / "slide_1.jpg"
+        Image.new("RGB", (800, 600), "white").save(img_file)
+
+        corrupted_text = (
+            "टाटा मूलभूत अनुसंधान सं\ufffdथान TATA INSTITUTE OF FUNDAMENTAL RESEARCH "
+            "भारत सरकार का नािभकीय िव&ाान ए&ं )िण*त का रा+,ीय समि&0&ि&1ालय "
+            "अंKल कLामक शाMल हमीद की उEािध [दान की जाती है।"
+        )
+        corrupted_words = [
+            {
+                "text": "सं\ufffdथान",
+                "x0": 50.0,
+                "top": 40.0,
+                "x1": 350.0,
+                "bottom": 80.0,
+                "height": 40.0,
+            },
+            {
+                "text": "नािभकीय",
+                "x0": 50.0,
+                "top": 100.0,
+                "x1": 450.0,
+                "bottom": 140.0,
+                "height": 40.0,
+            },
+        ]
+
+        fake_page = MagicMock()
+        fake_page.get_size.return_value = (600.0, 400.0)
+        fake_doc = MagicMock()
+        fake_doc.__len__.return_value = 1
+        fake_doc.__getitem__.return_value = fake_page
+        fake_pdfium = MagicMock()
+        fake_pdfium.PdfDocument.return_value = fake_doc
+
+        clean_ocr_segs = [
+            {
+                "text": "टाटा मूलभूत अनुसंधान संस्थान",
+                "bbox": [100, 40, 600, 32],
+                "min_word_height": 30,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": "TATA INSTITUTE OF FUNDAMENTAL RESEARCH",
+                "bbox": [100, 80, 600, 28],
+                "min_word_height": 26,
+                "method": "Dual-Pass OCR",
+            },
+        ]
+
+        with (
+            patch.object(ext, "_get_pdfium", return_value=fake_pdfium),
+            patch.object(
+                ext,
+                "_extract_digital_words_pdfium",
+                return_value=(corrupted_text, corrupted_words, []),
+            ),
+            patch.object(
+                ext, "get_segments_hybrid", return_value=clean_ocr_segs
+            ) as spy_ocr,
+        ):
+            scales, pre_extracted = ext._probe_pdf_digital_pages(pdf_file)
+            assert scales == [4]
+            assert 0 not in pre_extracted
+
+            slide = ext.process_page(
+                (str(pdf_file), str(img_file), 0, False, False, "glm-ocr", "auto")
+            )
+
+        spy_ocr.assert_called_once()
+        assert len(slide["segments"]) == 2
+        assert "\ufffd" not in slide["full_text"]
+        assert "िव&ाान" not in slide["full_text"]
+        assert "टाटा मूलभूत अनुसंधान संस्थान" in slide["full_text"]
+
+    def test_cross_script_merge_guard_keeps_devanagari_and_english_lines_separate(self):
+        import loctran.extract as ext
+
+        assert ext._dominant_script_family("भारत सरकार") == "devanagari"
+        assert ext._dominant_script_family("Nuclear Science") == "latin"
+        assert ext._dominant_script_family("Русский язык") == "cyrillic"
+        assert ext._dominant_script_family("اللغة العربية") == "arabic"
+        assert ext._dominant_script_family("東京大学") == "cjk"
+        assert ext._dominant_script_family("서울대학교") == "hangul"
+        assert ext._dominant_script_family("A") is None
+
+        raw_segs = [
+            {
+                "text": "भारत सरकार का नाभिकीय विज्ञान एवं गणित का राष्ट्रीय केंद्र",
+                "bbox": [200, 100, 600, 22],
+                "min_word_height": 22,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": "National Centre of the Government of India for Nuclear Science",
+                "bbox": [200, 126, 600, 22],
+                "min_word_height": 22,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": "and Mathematics and a Deemed to be University",
+                "bbox": [210, 150, 580, 22],
+                "min_word_height": 22,
+                "method": "Dual-Pass OCR",
+            },
+        ]
+        merged = ext._merge_paragraph_segments(raw_segs)
+        # Hindi subtitle stays separate; the two wrapped English lines merge cleanly
+        assert len(merged) == 2
+        assert merged[0]["text"].startswith("भारत सरकार")
+        assert "National Centre" not in merged[0]["text"]
+        assert merged[1]["text"].startswith("National Centre")
+        assert "Deemed to be University" in merged[1]["text"]
+        assert merged[1]["line_count"] == 2
+
+    def test_intra_line_gap_ink_recovers_dropped_word_while_blank_gutter_splits(
+        self, tmp_path
+    ):
+        from PIL import Image, ImageDraw
+
+        import loctran.extract as ext
+
+        page = Image.new("RGB", (800, 280), (255, 255, 255))
+        draw = ImageDraw.Draw(page)
+        # Line 1 gap [210..320] contains neutral dark glyph strokes (~15% ink) for 'ग्रैजुएट';
+        # Line 2 gap [130..280] is a pure white 2-column gutter;
+        # Line 3 gap [95..200] has an icon fragment ('eS') + saturated blue crest (#1d4ed8);
+        # Line 4 gap [190..310] between valid Hindi phrases has saturated blue logo ink (#1d4ed8).
+        draw.rectangle([235, 46, 292, 55], fill=(10, 10, 10))
+        draw.rectangle([105, 173, 188, 189], fill=(29, 78, 216))
+        draw.rectangle([205, 224, 292, 236], fill=(29, 78, 216))
+        img_file = tmp_path / "gap_recovery.png"
+        page.save(img_file)
+
+        hocr_xml = (
+            "<div class='ocr_page'>"
+            "<span class='ocr_line' title='bbox 50 40 600 62; x_size 22.0'>"
+            "<span class='ocrx_word' title='bbox 50 40 210 62; x_wconf 92'>शोधकार्य तथा</span> "
+            "<span class='ocrx_word' title='bbox 320 40 600 62; x_wconf 93'>स्कूल का पाठ्यक्रम</span>"
+            "</span>"
+            "<span class='ocr_line' title='bbox 50 120 390 142; x_size 22.0'>"
+            "<span class='ocrx_word' title='bbox 50 120 130 142; x_wconf 95'>मुंबई</span> "
+            "<span class='ocrx_word' title='bbox 280 120 390 142; x_wconf 95'>कुलसचिव</span>"
+            "</span>"
+            "<span class='ocr_line' title='bbox 50 170 520 192; x_size 22.0'>"
+            "<span class='ocrx_word' title='bbox 50 170 95 192; x_wconf 45'>eS</span> "
+            "<span class='ocrx_word' title='bbox 200 170 520 192; x_wconf 95'>टाटा मूलभूत संस्थान</span>"
+            "</span>"
+            "<span class='ocr_line' title='bbox 50 220 540 242; x_size 22.0'>"
+            "<span class='ocrx_word' title='bbox 50 220 190 242; x_wconf 94'>राष्ट्रीय केंद्र</span> "
+            "<span class='ocrx_word' title='bbox 310 220 540 242; x_wconf 94'>समविश्वविद्यालय</span>"
+            "</span></div>"
+        )
+
+        fake_pytess = MagicMock()
+        fake_pytess.Output.DICT = "dict"
+        fake_pytess.image_to_pdf_or_hocr.return_value = hocr_xml.encode("utf-8")
+        fake_pytess.image_to_string.return_value = " ग्रैजुएट \n"
+
+        with (
+            patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
+            patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch.object(ext, "_get_tesseract_langs", return_value={"eng", "hin"}),
+        ):
+            segs = ext.get_segments_hybrid(str(img_file), source_lang="hi")
+
+        texts = [s["text"] for s in segs]
+        # Line 1 stayed unified with recovered 'ग्रैजुएट'
+        assert any(
+            "शोधकार्य तथा" in t and "ग्रैजुएट" in t and "स्कूल का पाठ्यक्रम" in t for t in texts
+        )
+        # Line 2 split across blank gutter; Lines 3 & 4 did NOT bridge across icon / blue crest!
+        assert "मुंबई" in texts and "कुलसचिव" in texts
+        assert "टाटा मूलभूत संस्थान" in texts
+        assert not any("eS" in t and "टाटा" in t for t in texts)
+        assert "राष्ट्रीय केंद्र" in texts and "समविश्वविद्यालय" in texts
+        fake_pytess.image_to_string.assert_called_once()
+        assert fake_pytess.image_to_string.call_args[1]["config"] == "--psm 7"
+
+    def test_mixed_digital_and_embedded_raster_image_supplements_ocr(self, tmp_path):
+        from PIL import Image
+
+        import loctran.extract as ext
+
+        pdf_file = tmp_path / "mixed_page.pdf"
+        pdf_file.write_bytes(b"%PDF-1.4")
+        img_file = tmp_path / "slide_1.jpg"
+        Image.new("RGB", (1200, 800), "white").save(img_file)
+
+        # Clean digital paragraph at top covering > 3% of the 600x400pt page
+        digital_text = (
+            "Clean digital vector introduction paragraph explaining the experimental "
+            "results above an embedded raster figure diagram."
+        )
+        digital_words = [
+            {
+                "text": "Clean digital vector introduction paragraph",
+                "x0": 40.0,
+                "top": 30.0,
+                "x1": 540.0,
+                "bottom": 54.0,
+                "height": 24.0,
+                "size": 14.0,
+            }
+        ]
+
+        # Embedded PdfImage figure at bottom [60..500, 60..220 in PDF bottom-up coords]
+        # with zero digital words overlapping it.
+        class PdfImage:
+            type = 3
+
+            def get_pos(self):
+                return (60.0, 60.0, 500.0, 220.0)
+
+        fake_page = MagicMock()
+        fake_page.get_size.return_value = (600.0, 400.0)
+        fake_page.get_objects.return_value = [PdfImage()]
+        fake_doc = MagicMock()
+        fake_doc.__len__.return_value = 1
+        fake_doc.__getitem__.return_value = fake_page
+        fake_pdfium = MagicMock()
+        fake_pdfium.raw.FPDF_PAGEOBJ_IMAGE = 3
+        fake_pdfium.PdfDocument.return_value = fake_doc
+
+        # OCR finds both an overlapping duplicate of the top paragraph and the
+        # uncovered image label inside the bottom embedded figure.
+        ocr_segs = [
+            {
+                "text": "Clean digital vector introduction paragraph",
+                "bbox": [80, 60, 1000, 48],
+                "min_word_height": 44,
+                "method": "Dual-Pass OCR",
+            },
+            {
+                "text": "Embedded diagram axis label",
+                "bbox": [140, 420, 520, 40],
+                "min_word_height": 36,
+                "method": "Dual-Pass OCR",
+            },
+        ]
+
+        with (
+            patch.object(ext, "_get_pdfium", return_value=fake_pdfium),
+            patch.object(
+                ext,
+                "_extract_digital_words_pdfium",
+                return_value=(digital_text, digital_words, []),
+            ),
+            patch.object(ext, "get_segments_hybrid", return_value=ocr_segs) as spy_ocr,
+        ):
+            scales, pre_extracted = ext._probe_pdf_digital_pages(pdf_file)
+            assert scales == [4]
+            assert pre_extracted[0][5] is True
+
+            slide = ext.process_page(
+                (
+                    str(pdf_file),
+                    str(img_file),
+                    0,
+                    False,
+                    False,
+                    "glm-ocr",
+                    "auto",
+                    pre_extracted[0],
+                )
+            )
+
+        spy_ocr.assert_called_once()
+        methods = {s["text"]: s["method"] for s in slide["segments"]}
+        assert methods["Clean digital vector introduction paragraph"] == "Digital"
+        assert methods["Embedded diagram axis label"] == "Dual-Pass OCR"
+
+        # Full-page OCRmyPDF background (>= 85% page area) with dense digital text (>= 6%)
+        # must NOT re-trigger redundant OCR.
+        class FullPageScanImage:
+            type = 3
+
+            def get_pos(self):
+                return (0.0, 0.0, 600.0, 400.0)
+
+        fake_page.get_objects.return_value = [FullPageScanImage()]
+        assert (
+            ext._page_has_uncovered_raster_images(
+                fake_page, 600.0, 400.0, digital_words, digital_coverage=0.12
+            )
+            is False
+        )
+
+    def test_dark_background_non_english_ocr_and_multi_pack_source_lang(self, tmp_path):
+        from PIL import Image, ImageDraw
+
+        import loctran.extract as ext
+
+        # 1. Multi-pack '+' source-lang mapping
+        assert ext._iso_to_tesseract_lang("hi+ta") == "hin+tam"
+        assert ext._iso_to_tesseract_lang("hindi+tamil+en") == "hin+tam+eng"
+        assert ext._iso_to_tesseract_lang("fr+unknownxyz") is None
+
+        # 2. Dark-background slide (rgb(18, 16, 22)) with white ink strokes and a white
+        # dropped mid-line word in gap [200..310].
+        dark_page = Image.new("RGB", (700, 220), (18, 16, 22))
+        draw = ImageDraw.Draw(dark_page)
+        draw.rectangle([60, 45, 195, 58], fill=(240, 238, 245))
+        draw.rectangle([225, 47, 285, 56], fill=(240, 238, 245))
+        draw.rectangle([315, 45, 560, 58], fill=(240, 238, 245))
+        dark_file = tmp_path / "dark_hindi.png"
+        dark_page.save(dark_file)
+
+        assert ext._is_dark_background_image(dark_page) is True
+        preproc_dark = ext._preprocess_image(dark_page)
+        # Preprocessed dark image produces black ink (0) on white paper (255)
+        assert preproc_dark.getpixel((5, 5)) == 255
+        assert preproc_dark.getpixel((100, 50)) == 0
+
+        low_eng_hocr = (
+            "<div class='ocr_page'>"
+            "<span class='ocr_line' title='bbox 50 40 580 64; x_size 24.0'>"
+            "<span class='ocrx_word' title='bbox 50 40 200 64; x_wconf 32'>eT</span> "
+            "<span class='ocrx_word' title='bbox 310 40 580 64; x_wconf 28'>aR</span>"
+            "</span></div>"
+        ).encode("utf-8")
+        empty_hocr = b"<div class='ocr_page'></div>"
+        clean_hin_hocr = (
+            "<div class='ocr_page'>"
+            "<span class='ocr_line' title='bbox 50 40 580 64; x_size 24.0'>"
+            "<span class='ocrx_word' title='bbox 50 40 200 64; x_wconf 93'>शोधकार्य तथा</span> "
+            "<span class='ocrx_word' title='bbox 310 40 580 64; x_wconf 94'>स्कूल का पाठ्यक्रम</span>"
+            "</span></div>"
+        ).encode("utf-8")
+
+        seen_langs: list[str] = []
+
+        def fake_hocr(im_obj, lang="eng", extension="hocr"):
+            seen_langs.append(lang)
+            if lang == "hin+eng":
+                return clean_hin_hocr
+            # Raw dark image fails; inverted light image yields low-conf eng tokens
+            if ext._is_dark_background_image(im_obj):
+                return empty_hocr
+            return low_eng_hocr
+
+        fake_pytess = MagicMock()
+        fake_pytess.Output.DICT = "dict"
+        fake_pytess.image_to_pdf_or_hocr.side_effect = fake_hocr
+        fake_pytess.image_to_osd.return_value = {"rotate": 0, "script": "Devanagari"}
+        fake_pytess.image_to_string.return_value = " ग्रैजुएट "
+
+        with (
+            patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
+            patch.object(ext, "_get_pillow_image", return_value=Image),
+            patch.object(
+                ext, "_get_tesseract_langs", return_value={"eng", "hin", "tam"}
+            ),
+        ):
+            segs = ext.get_segments_hybrid(str(dark_file), source_lang="auto")
+            seen_multi: list[str] = []
+            fake_pytess.image_to_pdf_or_hocr.side_effect = (
+                lambda im_obj, lang="eng", extension="hocr": (
+                    seen_multi.append(lang) or clean_hin_hocr
+                )
+            )
+            ext.get_segments_hybrid(str(dark_file), source_lang="hi+ta")
+
+        assert "hin+eng" in seen_langs
+        assert any("ग्रैजुएट" in s["text"] for s in segs)
+        assert "hin+tam" in seen_multi

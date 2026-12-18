@@ -10,9 +10,10 @@ import json
 import sqlite3
 import threading
 import time
-from pathlib import Path
 
-DB_PATH = Path.home() / ".loctran" / "jobs.db"
+from loctran.config import get_loctran_home
+
+DB_PATH = get_loctran_home() / "jobs.db"
 
 # In-process cache: job_id -> job dict
 _cache: dict[str, dict] = {}

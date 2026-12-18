@@ -6,6 +6,9 @@ import shutil
 import socket
 import subprocess
 import sys
+from urllib.parse import urlparse
+
+from loctran.model_policy import normalize_model_tag
 
 # ---------------------------------------------------------------------------
 # Low-level probe functions
@@ -46,13 +49,34 @@ def _check_tesseract() -> tuple[bool, str]:
         return True, "installed"
 
 
+def _resolve_ollama_endpoint() -> tuple[str, int]:
+    """Resolve (host, port) from OLLAMA_HOST or default to 127.0.0.1:11434."""
+    raw = os.getenv("OLLAMA_HOST", "").strip()
+    if not raw:
+        return ("127.0.0.1", 11434)
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    parsed = urlparse(raw)
+    host = parsed.hostname or "127.0.0.1"
+    default_port = 443 if parsed.scheme == "https" else 11434
+    try:
+        port = parsed.port or default_port
+    except ValueError:
+        port = default_port
+    return (host, port)
+
+
 def _check_ollama() -> tuple[bool, str]:
     """Return (running, detail_string)."""
+    host, port = _resolve_ollama_endpoint()
     try:
-        with socket.create_connection(("127.0.0.1", 11434), timeout=1.0):
+        with socket.create_connection((host, port), timeout=1.0):
             pass
     except OSError:
-        return False, "Ollama is not running. Start it with: ollama serve"
+        target_hint = (
+            f" ({host}:{port})" if (host, port) != ("127.0.0.1", 11434) else ""
+        )
+        return False, f"Ollama is not running{target_hint}. Start it with: ollama serve"
     try:
         out = subprocess.check_output(
             ["ollama", "--version"], stderr=subprocess.DEVNULL, text=True
@@ -60,6 +84,8 @@ def _check_ollama() -> tuple[bool, str]:
         version = out.strip().split()[-1]
         return True, f"{version}  (running)"
     except Exception:
+        if (host, port) != ("127.0.0.1", 11434):
+            return True, f"running ({host}:{port})"
         return True, "running"
 
 
@@ -74,14 +100,15 @@ def _check_model(model_name: str) -> tuple[bool, str]:
             if isinstance(models_resp, dict)
             else getattr(models_resp, "models", [])
         )
+        target = normalize_model_tag(model_name)
         for m in models:
             if isinstance(m, dict):
                 name = m.get("model", "") or m.get("name", "")
             else:
                 name = getattr(m, "model", "") or getattr(m, "name", "")
-            norm = name.split(":")[0]
-            target = model_name.split(":")[0]
-            if norm == target or name == model_name:
+            if not name:
+                continue
+            if normalize_model_tag(name) == target:
                 size_bytes = (
                     m.get("size", 0) if isinstance(m, dict) else getattr(m, "size", 0)
                 )
@@ -121,107 +148,59 @@ def _os_install_hints() -> list[str]:
 
 
 def run_doctor() -> int:
+    import click
+
     from loctran import __version__
     from loctran.config import load_settings
 
     settings = load_settings()
     required_models = [settings.ocr_model, settings.translation_model]
 
-    try:
-        from rich import box
-        from rich.console import Console
-        from rich.table import Table
+    rule = click.style("─" * 56, dim=True)
+    click.echo(f"\n{click.style('loctran-doctor', bold=True)} v{__version__}")
+    click.echo(rule)
 
-        console = Console()
-        console.print(f"\n[bold]loctran-doctor[/bold] v{__version__}")
-        console.rule()
-
-        table = Table(box=box.SIMPLE, show_header=False, padding=(0, 1))
-        table.add_column("status", style="bold", width=3)
-        table.add_column("component", style="cyan", width=16)
-        table.add_column("detail")
-
-        all_ok = True
-
-        table.add_row(
-            "[green]✓[/green]",
-            "Python",
-            f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+    def _emit_row(ok: bool, component: str, detail: str, warn: bool = False) -> None:
+        sym = (
+            click.style("✓", fg="green", bold=True)
+            if ok
+            else click.style("✗", fg="yellow" if warn else "red", bold=True)
         )
+        label = click.style(f"{component:<20}", fg="cyan")
+        click.echo(f"  {sym}  {label} {detail}")
 
-        tess_ok, tess_ver = _check_tesseract()
-        if tess_ok:
-            table.add_row("[green]✓[/green]", "Tesseract", tess_ver)
-        else:
-            table.add_row("[red]✗[/red]", "Tesseract", tess_ver)
+    all_ok = True
+    py = sys.version_info
+    _emit_row(True, "Python", f"{py.major}.{py.minor}.{py.micro}")
+
+    tess_ok, tess_ver = _check_tesseract()
+    _emit_row(tess_ok, "Tesseract", tess_ver or "NOT FOUND")
+    if not tess_ok:
+        all_ok = False
+
+    ollama_ok, ollama_ver = _check_ollama()
+    _emit_row(ollama_ok, "Ollama", ollama_ver)
+    if not ollama_ok:
+        all_ok = False
+
+    for model in required_models:
+        m_ok, m_info = _check_model(model)
+        _emit_row(m_ok, model, m_info, warn=True)
+        if not m_ok:
             all_ok = False
 
-        ollama_ok, ollama_ver = _check_ollama()
-        if ollama_ok:
-            table.add_row("[green]✓[/green]", "Ollama", ollama_ver)
-        else:
-            table.add_row("[red]✗[/red]", "Ollama", ollama_ver)
-            all_ok = False
+    click.echo(rule)
 
-        for model in required_models:
-            m_ok, m_info = _check_model(model)
-            sym = "[green]✓[/green]" if m_ok else "[yellow]✗[/yellow]"
-            table.add_row(sym, model, m_info)
-            if not m_ok:
-                all_ok = False
+    if all_ok:
+        click.secho("All required dependencies satisfied.\n", fg="green")
+        return 0
 
-        console.print(table)
-        console.rule()
-
-        if all_ok:
-            console.print("[green]All required dependencies satisfied.[/green]\n")
-            return 0
-
-        console.print("[red]Some dependencies are missing.[/red]")
-        console.print("\nSuggested fixes:")
-        for hint in _os_install_hints():
-            console.print(f"  • {hint}")
-        console.print()
-        return 1
-
-    except ImportError:
-        # Fallback: plain text when rich is not installed
-        print(f"\nloctran-doctor v{__version__}")
-        print("=" * 40)
-
-        all_ok = True
-        py = sys.version_info
-        print(f"[OK ] Python         {py.major}.{py.minor}.{py.micro}")
-
-        tess_ok, tess_ver = _check_tesseract()
-        print(
-            f"[{'OK ' if tess_ok else 'ERR'}] Tesseract      {tess_ver or 'NOT FOUND'}"
-        )
-        if not tess_ok:
-            all_ok = False
-
-        ollama_ok, ollama_ver = _check_ollama()
-        print(f"[{'OK ' if ollama_ok else 'ERR'}] Ollama         {ollama_ver}")
-        if not ollama_ok:
-            all_ok = False
-            print("       → Start with: ollama serve")
-
-        for model in required_models:
-            m_ok, m_info = _check_model(model)
-            print(f"[{'OK ' if m_ok else '   '}] {model:<16} {m_info}")
-            if not m_ok:
-                all_ok = False
-
-        print("=" * 40)
-        if all_ok:
-            print("All required dependencies satisfied.\n")
-            return 0
-
-        print("\nSuggested fixes:")
-        for hint in _os_install_hints():
-            print(f"  - {hint}")
-        print()
-        return 1
+    click.secho("Some dependencies are missing.", fg="red")
+    click.echo("\nSuggested fixes:")
+    for hint in _os_install_hints():
+        click.echo(f"  • {hint}")
+    click.echo()
+    return 1
 
 
 if __name__ == "__main__":

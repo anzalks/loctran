@@ -1,11 +1,17 @@
 {
     "name": "Loctran",
     "short_name": "Loctran",
+    "description": "Local-first macOS document translation and conversion instrument",
     "start_url": "/",
     "display": "standalone",
-    "background_color": "#e0eafc",
-    "theme_color": "#667eea",
+    "background_color": "#F5F3F7",
+    "theme_color": "#6B5A8E",
     "icons": [
+        {
+            "src": "logo-mark.svg",
+            "sizes": "any",
+            "type": "image/svg+xml"
+        },
         {
             "src": "logo.png",
             "sizes": "192x192",

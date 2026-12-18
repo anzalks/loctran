@@ -23,10 +23,14 @@ class TestCheckAiEngine:
                         "pulled_models": [],
                         "warning": None,
                     },
-                ),
+                ) as mock_ensure,
             ):
                 srv.check_ai_engine()
             assert srv._pull_status["status"] == "ready"
+            mock_ensure.assert_called_once()
+            _, kwargs = mock_ensure.call_args
+            assert kwargs["ocr_model"] == srv.SETTINGS.ocr_model
+            assert kwargs["ocr_model"] != ""
         finally:
             srv._pull_status.clear()
             srv._pull_status.update(old)

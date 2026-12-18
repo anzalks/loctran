@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import argparse
 import ast
+import concurrent.futures
 import html as _html
 import json
 import logging
 import os
 import re
 import sys
+import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any, Callable
 
@@ -27,9 +30,16 @@ BATCH_SIZE = 5
 _TRANSLATE_TIMEOUT = int(os.getenv("LOCTRAN_TRANSLATE_TIMEOUT", "120"))
 _TRANSLATE_NUM_CTX = int(os.getenv("LOCTRAN_NUM_CTX", "8192"))
 _TRANSLATE_OPTIONS: dict[str, Any] = {"temperature": 0, "num_ctx": _TRANSLATE_NUM_CTX}
+LOCTRAN_TRANSLATE_WORKERS = int(os.getenv("LOCTRAN_TRANSLATE_WORKERS", "2"))
 
 # F3.7 — filter segments that contain at least one word character (Unicode-aware)
 _HAS_WORD_CHAR = re.compile(r"\w", re.UNICODE)
+
+# CJK / Kana / Hangul / Thai / Lao / Myanmar / Khmer scripts without word spaces
+_NON_WS_SCRIPT_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af"
+    r"\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]"
+)
 
 # F3.9 — language-name → ISO 639-1 map (covers the UI's dropdown)
 _LANG_NAME_TO_ISO: dict[str, str] = {
@@ -44,6 +54,8 @@ _LANG_NAME_TO_ISO: dict[str, str] = {
     "chinese": "zh",
     "simplified chinese": "zh",
     "traditional chinese": "zh",
+    "chinese (simplified)": "zh",
+    "chinese (traditional)": "zh",
     "japanese": "ja",
     "korean": "ko",
     "arabic": "ar",
@@ -106,7 +118,294 @@ _LANG_NAME_TO_ISO: dict[str, str] = {
     "burmese": "my",
     "khmer": "km",
     "lao": "lo",
+    "odia": "or",
+    "oriya": "or",
 }
+
+# Canonical ISO 639-1 → English display name (first occurrence in _LANG_NAME_TO_ISO)
+_ISO_TO_LANG_NAME: dict[str, str] = {}
+for _lname, _lcode in _LANG_NAME_TO_ISO.items():
+    if _lcode not in _ISO_TO_LANG_NAME:
+        _ISO_TO_LANG_NAME[_lcode] = _lname.title()
+_ISO_TO_LANG_NAME["nb"] = "Norwegian"
+
+
+def _char_script_family(ch: str) -> str | None:
+    """Classify an alphabetic Unicode character into a broad script family."""
+    cp = ord(ch)
+    if (
+        (0x0041 <= cp <= 0x024F)
+        or (0x1E00 <= cp <= 0x1EFF)
+        or (0x2C60 <= cp <= 0x2C7F)
+        or (0xA720 <= cp <= 0xA7FF)
+    ):
+        return "latin"
+    if (0x0900 <= cp <= 0x097F) or (0xA8E0 <= cp <= 0xA8FF):
+        return "devanagari"
+    if 0x0980 <= cp <= 0x09FF:
+        return "bengali"
+    if 0x0A00 <= cp <= 0x0A7F:
+        return "gurmukhi"
+    if 0x0A80 <= cp <= 0x0AFF:
+        return "gujarati"
+    if 0x0B00 <= cp <= 0x0B7F:
+        return "oriya"
+    if 0x0B80 <= cp <= 0x0BFF:
+        return "tamil"
+    if 0x0C00 <= cp <= 0x0C7F:
+        return "telugu"
+    if 0x0C80 <= cp <= 0x0CFF:
+        return "kannada"
+    if 0x0D00 <= cp <= 0x0D7F:
+        return "malayalam"
+    if 0x0D80 <= cp <= 0x0DFF:
+        return "sinhala"
+    if (
+        (0x0600 <= cp <= 0x06FF)
+        or (0x0750 <= cp <= 0x077F)
+        or (0x08A0 <= cp <= 0x08FF)
+        or (0xFB50 <= cp <= 0xFDFF)
+        or (0xFE70 <= cp <= 0xFEFF)
+    ):
+        return "arabic"
+    if (0x0400 <= cp <= 0x052F) or (0x2DE0 <= cp <= 0x2DFF) or (0xA640 <= cp <= 0xA69F):
+        return "cyrillic"
+    if (0x0370 <= cp <= 0x03FF) or (0x1F00 <= cp <= 0x1FFF):
+        return "greek"
+    if 0x0590 <= cp <= 0x05FF:
+        return "hebrew"
+    if 0x0530 <= cp <= 0x058F:
+        return "armenian"
+    if 0x0E00 <= cp <= 0x0E7F:
+        return "thai"
+    if 0x0E80 <= cp <= 0x0EFF:
+        return "lao"
+    if 0x1000 <= cp <= 0x109F:
+        return "myanmar"
+    if (0x10A0 <= cp <= 0x10FF) or (0x2D00 <= cp <= 0x2D2F):
+        return "georgian"
+    if 0x1780 <= cp <= 0x17FF:
+        return "khmer"
+    if (0xAC00 <= cp <= 0xD7AF) or (0x1100 <= cp <= 0x11FF) or (0x3130 <= cp <= 0x318F):
+        return "hangul"
+    if (
+        (0x3040 <= cp <= 0x30FF)
+        or (0x3400 <= cp <= 0x9FFF)
+        or (0xF900 <= cp <= 0xFAFF)
+        or (0x20000 <= cp <= 0x2FA1F)
+    ):
+        return "cjk"
+    return None
+
+
+def _dominant_script_family(text: str) -> str | None:
+    """Return the dominant script family when >= 2 letters and >= 65% share."""
+    counts: dict[str, int] = {}
+    total = 0
+    for ch in text:
+        if not ch.isalpha():
+            continue
+        fam = _char_script_family(ch) or "other"
+        counts[fam] = counts.get(fam, 0) + 1
+        total += 1
+    if total < 2:
+        return None
+    best_fam, best_cnt = max(counts.items(), key=lambda kv: kv[1])
+    if best_fam == "other" or (best_cnt / total) < 0.65:
+        return None
+    return best_fam
+
+
+_TARGET_ISO_SCRIPT_FAMILY: dict[str, str] = {
+    "hi": "devanagari",
+    "mr": "devanagari",
+    "ne": "devanagari",
+    "bn": "bengali",
+    "pa": "gurmukhi",
+    "gu": "gujarati",
+    "or": "oriya",
+    "ta": "tamil",
+    "te": "telugu",
+    "kn": "kannada",
+    "ml": "malayalam",
+    "si": "sinhala",
+    "ar": "arabic",
+    "fa": "arabic",
+    "ur": "arabic",
+    "ru": "cyrillic",
+    "uk": "cyrillic",
+    "bg": "cyrillic",
+    "sr": "cyrillic",
+    "be": "cyrillic",
+    "mk": "cyrillic",
+    "kk": "cyrillic",
+    "mn": "cyrillic",
+    "el": "greek",
+    "he": "hebrew",
+    "hy": "armenian",
+    "ka": "georgian",
+    "th": "thai",
+    "lo": "lao",
+    "my": "myanmar",
+    "km": "khmer",
+    "ko": "hangul",
+    "zh": "zh",
+    "ja": "cjk",
+}
+
+
+def _text_matches_target_script(text: str, target_iso: str) -> bool:
+    """Return True only if *text* has letters and every letter belongs to *target_iso*'s script."""
+    code = target_iso.strip().lower()[:2]
+    if not code or "\ufffd" in text:
+        return False
+    expected = _TARGET_ISO_SCRIPT_FAMILY.get(code, "latin")
+    alpha_count = 0
+    for ch in text:
+        cp = ord(ch)
+        if expected == "latin" and 0x0370 <= cp <= 0x1DFF:
+            # Reject non-Latin combining marks (e.g. stray Indic matras mixed with ASCII)
+            return False
+        if not ch.isalpha():
+            continue
+        alpha_count += 1
+        if expected == "latin":
+            if not ((cp <= 0x024F) or (0x1E00 <= cp <= 0x1EFF)):
+                return False
+        elif expected == "zh":
+            if not (
+                (0x3400 <= cp <= 0x9FFF)
+                or (0xF900 <= cp <= 0xFAFF)
+                or (0x20000 <= cp <= 0x2FA1F)
+            ):
+                return False
+        else:
+            if _char_script_family(ch) != expected:
+                return False
+    return alpha_count > 0
+
+
+def _detect_langs_safe(sample: str) -> list[Any]:
+    """Run deterministic langdetect, returning [] when unavailable or inconclusive."""
+    try:
+        from langdetect import DetectorFactory, detect_langs as _detect_langs  # type: ignore
+
+        DetectorFactory.seed = 0
+        return list(_detect_langs(sample))
+    except Exception:
+        return []
+
+
+def _infer_source_lang(
+    text: str,
+    target_iso: str,
+    source_hint: str | None = None,
+) -> tuple[str, str] | None:
+    """Infer ``(LanguageName, iso_code)`` for TranslateGemma single-turn prompts."""
+    tgt = target_iso.strip().lower()[:2]
+    hint = (source_hint or "").strip().lower()
+    if hint in _LANG_NAME_TO_ISO:
+        hint = _LANG_NAME_TO_ISO[hint]
+    elif len(hint) >= 2:
+        hint = hint[:2]
+    if hint not in _ISO_TO_LANG_NAME or hint == "un":
+        hint = ""
+
+    # Count non-Latin script characters first (unambiguous even on 1-2 word headings)
+    has_kana = False
+    has_han = False
+    fam_counts: dict[str, int] = {}
+    for ch in text:
+        if not ch.isalpha():
+            continue
+        cp = ord(ch)
+        if 0x3040 <= cp <= 0x30FF:
+            has_kana = True
+        elif (
+            (0x3400 <= cp <= 0x9FFF)
+            or (0xF900 <= cp <= 0xFAFF)
+            or (0x20000 <= cp <= 0x2FA1F)
+        ):
+            has_han = True
+        fam = _char_script_family(ch)
+        if fam and fam != "latin":
+            fam_counts[fam] = fam_counts.get(fam, 0) + 1
+
+    if has_kana:
+        return ("Japanese", "ja")
+    if fam_counts.get("hangul", 0) > 0:
+        return ("Korean", "ko")
+    if has_han:
+        if hint == "ja":
+            return ("Japanese", "ja")
+        return ("Chinese", "zh")
+
+    if fam_counts:
+        top_fam = max(fam_counts.items(), key=lambda kv: kv[1])[0]
+        _FIXED_SCRIPT_LANG: dict[str, tuple[str, str]] = {
+            "bengali": ("Bengali", "bn"),
+            "tamil": ("Tamil", "ta"),
+            "telugu": ("Telugu", "te"),
+            "malayalam": ("Malayalam", "ml"),
+            "kannada": ("Kannada", "kn"),
+            "gujarati": ("Gujarati", "gu"),
+            "gurmukhi": ("Punjabi", "pa"),
+            "oriya": ("Odia", "or"),
+            "sinhala": ("Sinhala", "si"),
+            "thai": ("Thai", "th"),
+            "lao": ("Lao", "lo"),
+            "myanmar": ("Burmese", "my"),
+            "khmer": ("Khmer", "km"),
+            "hebrew": ("Hebrew", "he"),
+            "greek": ("Greek", "el"),
+            "georgian": ("Georgian", "ka"),
+            "armenian": ("Armenian", "hy"),
+        }
+        if top_fam in _FIXED_SCRIPT_LANG:
+            return _FIXED_SCRIPT_LANG[top_fam]
+        if top_fam == "devanagari":
+            dev_codes = ("hi", "mr", "ne")
+            if hint in dev_codes:
+                return (_ISO_TO_LANG_NAME[hint], hint)
+            if len(text.strip()) >= 35 and len(text.split()) >= 5:
+                langs = _detect_langs_safe(text)
+                if langs and langs[0].lang[:2] in dev_codes:
+                    c = langs[0].lang[:2]
+                    return (_ISO_TO_LANG_NAME[c], c)
+            return ("Hindi", "hi")
+        if top_fam == "arabic":
+            ar_codes = ("ar", "fa", "ur")
+            if hint in ar_codes:
+                return (_ISO_TO_LANG_NAME[hint], hint)
+            if len(text.strip()) >= 30 and len(text.split()) >= 4:
+                langs = _detect_langs_safe(text)
+                if langs and langs[0].lang[:2] in ar_codes:
+                    c = langs[0].lang[:2]
+                    return (_ISO_TO_LANG_NAME[c], c)
+            return ("Arabic", "ar")
+        if top_fam == "cyrillic":
+            cyr_codes = ("ru", "uk", "bg", "sr", "be", "mk", "kk", "mn")
+            if hint in cyr_codes:
+                return (_ISO_TO_LANG_NAME[hint], hint)
+            if len(text.strip()) >= 30 and len(text.split()) >= 4:
+                langs = _detect_langs_safe(text)
+                if langs and langs[0].lang[:2] in cyr_codes:
+                    c = langs[0].lang[:2]
+                    return (_ISO_TO_LANG_NAME[c], c)
+            return ("Russian", "ru")
+
+    # Latin script fallback
+    if len(text.strip()) >= 12:
+        langs = _detect_langs_safe(text)
+        if langs:
+            det = langs[0].lang[:2]
+            if det != tgt and det in _ISO_TO_LANG_NAME and langs[0].prob > 0.75:
+                return (_ISO_TO_LANG_NAME[det], det)
+    if hint and hint != tgt and hint in _ISO_TO_LANG_NAME:
+        return (_ISO_TO_LANG_NAME[hint], hint)
+    if tgt != "en":
+        return ("English", "en")
+    return None
 
 
 def _get_ollama() -> Any:
@@ -119,10 +418,28 @@ def _get_ollama() -> Any:
     return ollama
 
 
+_TRANSLATE_CLIENTS: dict[tuple[int, str, int], Any] = {}
+_TRANSLATE_CLIENT_REFS: dict[int, weakref.ReferenceType[Any]] = {}
+_CLIENT_LOCK = threading.Lock()
+
+
 def _get_translate_client() -> Any:
-    """Return an ollama.Client with a configured timeout (F3.1)."""
+    """Return a cached ollama.Client with a configured timeout (F3.1)."""
     ollama = _get_ollama()
-    return ollama.Client(timeout=_TRANSLATE_TIMEOUT)
+    host = os.getenv("OLLAMA_HOST", "").strip()
+    mod_id = id(ollama)
+    key = (mod_id, host, _TRANSLATE_TIMEOUT)
+    with _CLIENT_LOCK:
+        ref = _TRANSLATE_CLIENT_REFS.get(mod_id)
+        if key in _TRANSLATE_CLIENTS and ref is not None and ref() is ollama:
+            return _TRANSLATE_CLIENTS[key]
+        client = ollama.Client(timeout=_TRANSLATE_TIMEOUT)
+        _TRANSLATE_CLIENTS[key] = client
+        try:
+            _TRANSLATE_CLIENT_REFS[mod_id] = weakref.ref(ollama)
+        except TypeError:
+            _TRANSLATE_CLIENT_REFS.pop(mod_id, None)
+        return client
 
 
 def _norm_model_tag(name: str) -> str:
@@ -131,8 +448,13 @@ def _norm_model_tag(name: str) -> str:
 
 
 def _lang_name_to_iso(name: str) -> str:
-    """Convert a display language name to a 2-letter ISO code (F3.9)."""
-    return _LANG_NAME_TO_ISO.get(name.lower().strip(), "")
+    """Convert a display language name (or 2-letter ISO code) to a 2-letter ISO code (F3.9)."""
+    cleaned = name.lower().strip()
+    if cleaned in _LANG_NAME_TO_ISO:
+        return _LANG_NAME_TO_ISO[cleaned]
+    if cleaned in _ISO_TO_LANG_NAME:
+        return cleaned
+    return ""
 
 
 def check_ollama_connection(model_name: str) -> bool:
@@ -316,16 +638,40 @@ def _translate_single_with_retry(
     target_lang: str,
     model: str,
     max_attempts: int = 3,
+    source_lang_hint: str | None = None,
 ) -> str | None:
     """Translate *text* with exponential backoff (F3.11).
 
+    Uses Ollama's official single-turn TranslateGemma prompt template when
+    *model* is a TranslateGemma variant and source/target ISO codes resolve.
     Returns the translated string, or None if all attempts fail.
     """
     client = _get_translate_client()
-    prompt = (
-        f"Translate the following text to {target_lang}. "
-        f"Reply with ONLY the translation, no explanation:\n{text}"
+    tgt_code = _lang_name_to_iso(target_lang)
+    src_pair = (
+        _infer_source_lang(text, tgt_code, source_lang_hint)
+        if ("translategemma" in model.lower() and tgt_code)
+        else None
     )
+    if src_pair is not None and src_pair[1] != tgt_code:
+        tgt_name = _ISO_TO_LANG_NAME.get(tgt_code, target_lang.strip())
+        src_name, src_code = src_pair
+        prompt = (
+            f"You are a professional {src_name} ({src_code}) to {tgt_name} ({tgt_code}) translator. "
+            f"Your goal is to accurately convey the meaning and nuances of the original {src_name} text "
+            f"while adhering to {tgt_name} grammar, vocabulary, and cultural sensitivities. "
+            f"Produce only the {tgt_name} translation, without any additional explanations or commentary. "
+            f"Please translate the following {src_name} text into {tgt_name}:\n\n\n{text}"
+        )
+    else:
+        prompt = (
+            f"Translate the following text to {target_lang}. "
+            f"Reply with ONLY the translation, no explanation:\n\n{text}"
+        )
+
+    orig_stripped = text.strip()
+    quote_pairs = {('"', '"'), ("'", "'"), ("\u201c", "\u201d"), ("\u00ab", "\u00bb")}
+
     for attempt in range(max_attempts):
         try:
             res = client.chat(
@@ -334,13 +680,24 @@ def _translate_single_with_retry(
                 options=_TRANSLATE_OPTIONS,
             )
             val = res["message"]["content"].strip()
+            if (
+                len(val) >= 2
+                and (val[0], val[-1]) in quote_pairs
+                and (
+                    not orig_stripped
+                    or (orig_stripped[0], orig_stripped[-1]) not in quote_pairs
+                )
+            ):
+                unquoted = val[1:-1].strip()
+                if unquoted:
+                    val = unquoted
             if not _is_valid_translation(val, text):
                 raise TranslationError(f"Invalid translation returned: {val[:20]!r}")
             return val
         except Exception as exc:
-            wait = 0.5 * (attempt + 1)
+            wait = 0.25 * (attempt + 1)
             logger.warning(
-                "Single translate attempt %d/%d failed (text=%r): %r — retrying in %.1fs",
+                "Single translate attempt %d/%d failed (text=%r): %r — retrying in %.2fs",
                 attempt + 1,
                 max_attempts,
                 text[:50],
@@ -352,12 +709,20 @@ def _translate_single_with_retry(
 
 
 def _repair_missing(
-    missing: list[dict[str, Any]], target_lang: str, model: str
+    missing: list[dict[str, Any]],
+    target_lang: str,
+    model: str,
+    source_lang_hint: str | None = None,
 ) -> dict[int, str]:
     """Fallback to single-item retry for missing items (Phase 2)."""
     results = {}
     for item in missing:
-        translated = _translate_single_with_retry(item["text"], target_lang, model)
+        if source_lang_hint is not None:
+            translated = _translate_single_with_retry(
+                item["text"], target_lang, model, source_lang_hint=source_lang_hint
+            )
+        else:
+            translated = _translate_single_with_retry(item["text"], target_lang, model)
         if translated is not None:
             results[item["id"]] = translated
         else:
@@ -366,7 +731,6 @@ def _repair_missing(
                 item["id"],
                 item["text"][:50],
             )
-        time.sleep(0.2)
     return results
 
 
@@ -376,15 +740,59 @@ def _repair_missing(
 
 
 def _translate_chunk(
-    chunk: list[dict[str, Any]], model: str, target_lang: str
+    chunk: list[dict[str, Any]],
+    model: str,
+    target_lang: str,
+    source_lang_hint: str | None = None,
 ) -> dict[int, str]:
     """Translate a small list of segments.
 
-    Tries batch JSON first, then per-item sequential fallback via
+    Uses direct single-passage prompts for TranslateGemma models (fine-tuned
+    for single-turn translation rather than multi-object JSON arrays).  For
+    other models, tries batch JSON first, then per-item sequential fallback via
     :func:`_translate_single_with_retry`.
     """
     if not chunk:
         return {}
+
+    def _call_single(txt: str) -> str | None:
+        if source_lang_hint is not None:
+            return _translate_single_with_retry(
+                txt, target_lang, model, source_lang_hint=source_lang_hint
+            )
+        return _translate_single_with_retry(txt, target_lang, model)
+
+    if "translategemma" in model.lower():
+        direct_results: dict[int, str] = {}
+        workers = LOCTRAN_TRANSLATE_WORKERS
+        if len(chunk) > 1 and workers > 1:
+            max_w = min(workers, len(chunk))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as pool:
+                futures = [
+                    (item, pool.submit(_call_single, item["text"])) for item in chunk
+                ]
+                for item, fut in futures:
+                    translated = fut.result()
+                    if translated is not None:
+                        direct_results[item["id"]] = translated
+                    else:
+                        logger.warning(
+                            "TranslateGemma failed all retries for seg %d (text=%r)",
+                            item["id"],
+                            item["text"][:50],
+                        )
+        else:
+            for item in chunk:
+                translated = _call_single(item["text"])
+                if translated is not None:
+                    direct_results[item["id"]] = translated
+                else:
+                    logger.warning(
+                        "TranslateGemma failed all retries for seg %d (text=%r)",
+                        item["id"],
+                        item["text"][:50],
+                    )
+        return direct_results
 
     # Strip noise from input to prevent LLM confusion
     clean_chunk = [{"id": c["id"], "original": c["text"]} for c in chunk]
@@ -464,7 +872,9 @@ def _translate_chunk(
                 len(chunk),
                 len(missing),
             )
-            repaired = _repair_missing(missing, target_lang, model)
+            repaired = _repair_missing(
+                missing, target_lang, model, source_lang_hint=source_lang_hint
+            )
             results.update(repaired)
 
         logger.debug("Chunk batch mapped %d/%d", len(results), len(chunk))
@@ -477,10 +887,9 @@ def _translate_chunk(
             target_lang,
             exc,
         )
-        time.sleep(1.0)
 
     # Attempt 2: sequential per-item via shared retry helper (F3.11)
-    return _repair_missing(chunk, target_lang, model)
+    return _repair_missing(chunk, target_lang, model, source_lang_hint=source_lang_hint)
 
 
 # ---------------------------------------------------------------------------
@@ -488,15 +897,18 @@ def _translate_chunk(
 # ---------------------------------------------------------------------------
 
 
+_PARA_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•▪◦‣–—]|\(?\d{1,3}[.)]|[A-Za-z][.)])\s+")
+
+
 def _group_segments_into_paragraphs(
     segments: list[dict[str, Any]],
     gap_factor: float = 0.6,
 ) -> list[list[dict[str, Any]]]:
-    """Group segments into paragraph blocks by vertical proximity (F3.8).
+    """Group unmerged single-line segments into paragraph blocks by proximity (F3.8).
 
-    Two segments belong to the same block when the gap between them is
-    less than ``gap_factor`` × the median segment height AND they share
-    some horizontal extent.
+    Already-merged multi-line paragraph segments from extraction stay in their
+    own standalone group so distinct headings and paragraphs are never fused and
+    re-sliced across incompatible bounding boxes.
     """
     if not segments:
         return []
@@ -507,9 +919,6 @@ def _group_segments_into_paragraphs(
         return [[s] for s in segments]
 
     sorted_segs = sorted(has_bbox, key=lambda s: (s["bbox"][1], s["bbox"][0]))
-    # Use line height (min_word_height) when available — multi-line paragraph
-    # segments have tall bboxes that would inflate the gap threshold and glue
-    # unrelated paragraphs into one block.
     raw_heights = [
         h
         for h in ((s.get("min_word_height") or s["bbox"][3]) for s in sorted_segs)
@@ -522,18 +931,78 @@ def _group_segments_into_paragraphs(
         median_h = 20
     max_gap = gap_factor * median_h
 
+    def _can_join(prev: dict[str, Any], cur: dict[str, Any]) -> bool:
+        if int(prev.get("line_count") or 1) > 1 or int(cur.get("line_count") or 1) > 1:
+            return False
+        fam_prev = _dominant_script_family(prev.get("text") or "")
+        fam_cur = _dominant_script_family(cur.get("text") or "")
+        if fam_prev is not None and fam_cur is not None and fam_prev != fam_cur:
+            return False
+        h_prev = prev.get("min_word_height") or prev["bbox"][3]
+        h_cur = cur.get("min_word_height") or cur["bbox"][3]
+        if h_prev > 0 and h_cur > 0 and min(h_prev, h_cur) / max(h_prev, h_cur) < 0.7:
+            return False
+        fp_prev, fp_cur = prev.get("font_px"), cur.get("font_px")
+        if fp_prev and fp_cur and fp_prev > 0 and fp_cur > 0:
+            if min(fp_prev, fp_cur) / max(fp_prev, fp_cur) < 0.72:
+                return False
+        avg_h = ((h_prev + h_cur) / 2.0) if (h_prev > 0 and h_cur > 0) else median_h
+        prev_bottom = prev["bbox"][1] + prev["bbox"][3]
+        gap = cur["bbox"][1] - prev_bottom
+        if gap > max_gap or gap < -0.25 * avg_h:
+            return False
+        p_left, p_w = prev["bbox"][0], prev["bbox"][2]
+        c_left, c_w = cur["bbox"][0], cur["bbox"][2]
+        p_right = p_left + p_w
+        c_right = c_left + c_w
+        overlap = min(p_right, c_right) - max(p_left, c_left)
+        min_w = min(p_w, c_w)
+        if min_w <= 0:
+            return overlap > 0
+        if overlap / min_w < 0.4:
+            return False
+        if (prev.get("text") or "").rstrip().endswith(":"):
+            return False
+        if _PARA_LIST_ITEM_RE.match(cur.get("text") or ""):
+            return False
+        p_cx = p_left + p_w / 2.0
+        c_cx = c_left + c_w / 2.0
+        max_w = max(p_w, c_w)
+        is_centered = abs(p_cx - c_cx) <= avg_h * 1.5 and (min_w / max_w) >= 0.5
+        is_left_aligned = abs(c_left - p_left) <= avg_h * 2.5
+        if not (is_left_aligned or is_centered):
+            return False
+        if not is_centered and (c_right - p_right) > max(avg_h * 3.0, c_w * 0.18):
+            return False
+        return True
+
     groups: list[list[dict[str, Any]]] = [[sorted_segs[0]]]
     for s in sorted_segs[1:]:
-        prev = groups[-1][-1]
-        prev_bottom = prev["bbox"][1] + prev["bbox"][3]
-        gap = s["bbox"][1] - prev_bottom
-        # horizontal overlap check
-        prev_left, prev_right = prev["bbox"][0], prev["bbox"][0] + prev["bbox"][2]
-        s_left, s_right = s["bbox"][0], s["bbox"][0] + s["bbox"][2]
-        h_overlaps = min(prev_right, s_right) > max(prev_left, s_left)
-        if gap <= max_gap and h_overlaps:
-            groups[-1].append(s)
-        else:
+        joined = False
+        for idx in range(len(groups) - 1, -1, -1):
+            prev = groups[idx][-1]
+            if _can_join(prev, s):
+                # Ensure no intervening group blocks the column vertically
+                c_left = min(prev["bbox"][0], s["bbox"][0])
+                c_right = max(
+                    prev["bbox"][0] + prev["bbox"][2], s["bbox"][0] + s["bbox"][2]
+                )
+                p_bottom = prev["bbox"][1] + prev["bbox"][3]
+                s_top = s["bbox"][1]
+                blocked = False
+                for other_grp in groups[idx + 1 :]:
+                    ob = other_grp[-1]["bbox"]
+                    if min(c_right, ob[0] + ob[2]) <= max(c_left, ob[0]):
+                        continue
+                    o_cy = ob[1] + ob[3] / 2.0
+                    if p_bottom - 2.0 <= o_cy <= s_top + 2.0:
+                        blocked = True
+                        break
+                if not blocked:
+                    groups[idx].append(s)
+                    joined = True
+                    break
+        if not joined:
             groups.append([s])
     for s in no_bbox:
         groups.append([s])
@@ -543,32 +1012,73 @@ def _group_segments_into_paragraphs(
 def _redistribute_translation(group: list[dict[str, Any]], translation: str) -> None:
     """Distribute *translation* proportionally across *group* segments (F3.8).
 
-    Uses word-level distribution to avoid mid-word splits.  When a segment
-    gets no words it falls back to the original text.
+    Uses character-level proportional slicing for CJK / non-whitespace scripts
+    and word-level distribution for whitespace-delimited scripts.  Trailing
+    segments that receive ``""`` solely because all translated tokens were
+    already placed in earlier segments are marked with
+    ``redistributed_empty = True``.
     """
-    if len(group) == 1:
-        group[0]["translation"] = translation
+    if not group:
         return
 
-    words = translation.split()
+    if len(group) == 1:
+        group[0]["translation"] = translation
+        group[0].pop("redistributed_empty", None)
+        return
+
+    stripped = translation.strip()
+    words = stripped.split()
     total_chars = sum(len(s.get("text", "")) for s in group)
     if not words or total_chars == 0:
         for s in group:
             s["translation"] = translation
+            s.pop("redistributed_empty", None)
+        return
+
+    use_char_slice = (
+        len(words) < len(group) and bool(_NON_WS_SCRIPT_RE.search(stripped))
+    ) or (len(words) == 1 and len(stripped) >= len(group) * 4)
+
+    if use_char_slice:
+        chars = stripped
+        char_pos = 0
+        for idx, s in enumerate(group):
+            while char_pos < len(chars) and chars[char_pos].isspace():
+                char_pos += 1
+            n = len(s.get("text", ""))
+            if idx == len(group) - 1 or char_pos >= len(chars):
+                piece = chars[char_pos:].strip()
+                char_pos = len(chars)
+            else:
+                share = max(1, round(len(chars) * n / total_chars))
+                end = min(char_pos + share, len(chars))
+                piece = chars[char_pos:end].strip()
+                char_pos = end
+            if piece:
+                s["translation"] = piece
+                s.pop("redistributed_empty", None)
+            else:
+                s["translation"] = ""
+                s["redistributed_empty"] = True
         return
 
     word_pos = 0
     for idx, s in enumerate(group):
         n = len(s.get("text", ""))
         if idx == len(group) - 1 or word_pos >= len(words):
-            s["translation"] = " ".join(words[word_pos:])
+            piece = " ".join(words[word_pos:]).strip()
+            word_pos = len(words)
         else:
             share = max(1, round(len(words) * n / total_chars))
             end = min(word_pos + share, len(words))
-            s["translation"] = " ".join(words[word_pos:end])
+            piece = " ".join(words[word_pos:end]).strip()
             word_pos = end
-        if not s.get("translation", "").strip():
+        if piece:
+            s["translation"] = piece
+            s.pop("redistributed_empty", None)
+        else:
             s["translation"] = ""
+            s["redistributed_empty"] = True
 
 
 # ---------------------------------------------------------------------------
@@ -582,6 +1092,8 @@ def translate_segments(
     target_lang: str,
     batch_size: int = BATCH_SIZE,
     _memo: dict[tuple, str] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    source_lang_hint: str | None = None,
 ) -> dict[int, str]:
     """Translate *segments*, chunked to avoid context overflow.
 
@@ -591,11 +1103,15 @@ def translate_segments(
         target_lang: Target language display name.
         batch_size: Max segments per LLM call.
         _memo: Optional cross-page memoisation cache shared by the caller (F3.4).
+        cancel_check: Optional zero-arg predicate returning True when cancelled.
+        source_lang_hint: Optional detected source language ISO code hint.
 
     Returns:
         Mapping of original list index → translated text.
     """
     if not segments:
+        if cancel_check and cancel_check():
+            raise TranslationError("Translation cancelled")
         return {}
     if _memo is None:
         _memo = {}
@@ -617,6 +1133,8 @@ def translate_segments(
             to_translate.append({"id": i, "text": text})
 
     if not to_translate:
+        if cancel_check and cancel_check():
+            raise TranslationError("Translation cancelled")
         return results
 
     total = len(to_translate)
@@ -630,27 +1148,44 @@ def translate_segments(
     )
 
     for chunk_start in range(0, total, batch_size):
+        if cancel_check and cancel_check():
+            raise TranslationError("Translation cancelled")
         chunk = to_translate[chunk_start : chunk_start + batch_size]
-        chunk_results = _translate_chunk(chunk, model, target_lang)
+        if source_lang_hint is not None:
+            chunk_results = _translate_chunk(
+                chunk, model, target_lang, source_lang_hint=source_lang_hint
+            )
+        else:
+            chunk_results = _translate_chunk(chunk, model, target_lang)
         results.update(chunk_results)
         # Update memo
         for item in chunk:
             if item["id"] in chunk_results:
                 _memo[(item["text"], target_lang, model)] = chunk_results[item["id"]]
-        if chunk_start + batch_size < total:
-            time.sleep(0.5)
 
     # Gap-fill via shared retry helper (F3.11)
     missing = [s for s in to_translate if s["id"] not in results]
     if missing:
+        if cancel_check and cancel_check():
+            raise TranslationError("Translation cancelled")
         logger.debug("Gap-fill: retrying %d missing segments", len(missing))
-        time.sleep(0.5)
-        for item in missing:
-            translated = _translate_single_with_retry(item["text"], target_lang, model)
+        for idx_m, item in enumerate(missing):
+            if idx_m > 0 and cancel_check and cancel_check():
+                raise TranslationError("Translation cancelled")
+            if source_lang_hint is not None:
+                translated = _translate_single_with_retry(
+                    item["text"],
+                    target_lang,
+                    model,
+                    source_lang_hint=source_lang_hint,
+                )
+            else:
+                translated = _translate_single_with_retry(
+                    item["text"], target_lang, model
+                )
             if translated is not None:
                 results[item["id"]] = translated
                 _memo[(item["text"], target_lang, model)] = translated
-            time.sleep(0.2)
 
     got = len(results) - (len(segments) - total)  # exclude memo hits from count
     if got == 0 and total > 0:
@@ -684,6 +1219,7 @@ def process_folder(
     model: str,
     progress_callback: Callable[[str, int], None] | None = None,
     batch_size: int = BATCH_SIZE,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> None:
     """Process a folder, translate segments, and build an HTML report.
 
@@ -693,9 +1229,11 @@ def process_folder(
         model: Ollama translation model name.
         progress_callback: Optional ``(message, pct)`` status callback.
         batch_size: Maximum segments per LLM batch call.
+        cancel_check: Optional zero-arg predicate returning True when cancelled.
 
     Raises:
-        TranslationError: If Ollama is unreachable or the model is missing.
+        TranslationError: If Ollama is unreachable, the model is missing, or
+            cancellation is requested via *cancel_check*.
     """
     folder_path = Path(folder_path)
     json_path = folder_path / "input_data.json"
@@ -760,12 +1298,11 @@ def process_folder(
             "    .col-left { border-right:1px solid #e2e8f0; padding-right:20px; }\n"
             "    .col:last-child { padding-left:4px; }\n"
             "    img { max-width:100%; border-radius:4px; }\n"
+            "    .col-left img { display:block; width:100%; height:auto; }\n"
             "    .translated-box:hover {\n"
             "      z-index:100 !important; overflow:visible !important;\n"
             "      height:auto !important;\n"
-            "      background:#fffff0 !important;\n"
-            "      color:#1a1a2e !important;\n"
-            "      outline:2px solid #4299e1 !important;\n"
+            "      outline:2px solid #6B5A8E !important;\n"
             "      border-radius:2px;\n"
             "    }\n"
             "    .text-original {\n"
@@ -798,49 +1335,111 @@ def process_folder(
             "  </style>\n"
             "  <script>\n"
             "    function fitBox(box) {\n"
-            "      // Remember the source-derived responsive size (cqw) so we\n"
-            "      // can restore it whenever the text fits without shrinking.\n"
+            "      // Remember the source-derived responsive size (cqw) and white-space\n"
+            "      // so we can restore them cleanly across resize and image-load passes.\n"
             "      if (box.dataset.origFs === undefined) {\n"
             "        box.dataset.origFs = box.style.fontSize;\n"
             "      }\n"
+            "      if (box.dataset.origWs === undefined) {\n"
+            "        box.dataset.origWs = box.style.whiteSpace || 'normal';\n"
+            "      }\n"
             "      box.style.fontSize = box.dataset.origFs;\n"
+            "      box.style.whiteSpace = box.dataset.origWs;\n"
             "      var maxW = box.clientWidth;\n"
             "      var maxH = box.clientHeight;\n"
             "      if (maxW < 2 || maxH < 2) return;\n"
+            "      var span = box.querySelector('.translated-span') || box;\n"
             "      function fits(size) {\n"
             "        box.style.fontSize = size + 'px';\n"
-            "        return box.scrollWidth <= maxW + 1 &&\n"
-            "               box.scrollHeight <= maxH + 1;\n"
+            "        return span.scrollWidth <= maxW + 0.5 &&\n"
+            "               span.offsetHeight <= maxH + 0.5 &&\n"
+            "               box.scrollWidth <= maxW + 0.5 &&\n"
+            "               box.scrollHeight <= maxH + 0.5;\n"
+            "      }\n"
+            "      function applySize(px) {\n"
+            "        var cw = box.parentElement ? box.parentElement.clientWidth : 0;\n"
+            "        box.style.fontSize = cw > 0 ? ((px / cw) * 100).toFixed(4) + 'cqw' : (px + 'px');\n"
             "      }\n"
             "      var high = parseFloat(getComputedStyle(box).fontSize);\n"
-            "      var low = 6.0;\n"
-            "      if (fits(high) || high <= low) {\n"
+            "      var low = 4.0;\n"
+            "      if (!high || high <= low) {\n"
+            "        box.style.fontSize = box.dataset.origFs;\n"
+            "        return;\n"
+            "      }\n"
+            "      if (box.dataset.singleLine === '1') {\n"
+            "        box.style.whiteSpace = 'nowrap';\n"
+            "        if (fits(high)) {\n"
+            "          box.style.fontSize = box.dataset.origFs;\n"
+            "          return;\n"
+            "        }\n"
+            "        var nowrapFloor = Math.max(7.0, high * 0.62);\n"
+            "        if (high > nowrapFloor && fits(nowrapFloor)) {\n"
+            "          var nLow = nowrapFloor, nHigh = high, nBest = nowrapFloor;\n"
+            "          while (nHigh - nLow > 0.35) {\n"
+            "            var nMid = (nLow + nHigh) / 2;\n"
+            "            if (fits(nMid)) { nBest = nMid; nLow = nMid; }\n"
+            "            else { nHigh = nMid; }\n"
+            "          }\n"
+            "          applySize(nBest);\n"
+            "          return;\n"
+            "        }\n"
+            "        box.style.whiteSpace = 'normal';\n"
+            "      }\n"
+            "      if (fits(high)) {\n"
             "        box.style.fontSize = box.dataset.origFs;\n"
             "        return;\n"
             "      }\n"
             "      var best = low;\n"
-            "      while (high - low > 0.5) {\n"
-            "        var mid = (low + high) / 2;\n"
-            "        if (fits(mid)) { best = mid; low = mid; }\n"
-            "        else { high = mid; }\n"
+            "      var bLow = low, bHigh = high;\n"
+            "      while (bHigh - bLow > 0.35) {\n"
+            "        var mid = (bLow + bHigh) / 2;\n"
+            "        if (fits(mid)) { best = mid; bLow = mid; }\n"
+            "        else { bHigh = mid; }\n"
             "      }\n"
-            "      box.style.fontSize = best + 'px';\n"
+            "      applySize(best);\n"
+            "    }\n"
+            "    function fitOne(box) {\n"
+            "      box.style.visibility = 'hidden';\n"
+            "      try { fitBox(box); }\n"
+            "      finally { box.style.visibility = ''; }\n"
+            "    }\n"
+            "    function fitContainer(container) {\n"
+            "      container.querySelectorAll('.translated-box').forEach(fitOne);\n"
             "    }\n"
             "    function runFit() {\n"
-            "      document.querySelectorAll('.translated-box').forEach(function (box) {\n"
-            "        box.style.visibility = 'hidden';\n"
-            "        try { fitBox(box); }\n"
-            "        finally { box.style.visibility = ''; }\n"
+            "      document.querySelectorAll('.translated-box').forEach(fitOne);\n"
+            "    }\n"
+            "    function initFitObservers() {\n"
+            "      runFit();\n"
+            "      if (typeof ResizeObserver !== 'undefined') {\n"
+            "        var ro = new ResizeObserver(function (entries) {\n"
+            "          entries.forEach(function (e) { fitContainer(e.target); });\n"
+            "        });\n"
+            "        document.querySelectorAll('.overlay-container').forEach(function (c) {\n"
+            "          ro.observe(c);\n"
+            "        });\n"
+            "      }\n"
+            "      document.querySelectorAll('.overlay-container img').forEach(function (img) {\n"
+            "        if (!img.complete) {\n"
+            "          img.addEventListener('load', function () {\n"
+            "            if (img.parentElement) fitContainer(img.parentElement);\n"
+            "          });\n"
+            "        }\n"
             "      });\n"
+            "      if (document.fonts && document.fonts.ready) {\n"
+            "        document.fonts.ready.then(runFit);\n"
+            "      }\n"
             "    }\n"
             "    var _fitTimer = null;\n"
             "    window.addEventListener('resize', function () {\n"
             "      clearTimeout(_fitTimer);\n"
             "      _fitTimer = setTimeout(runFit, 150);\n"
             "    });\n"
-            "    if (document.readyState === 'complete') {\n"
-            "      runFit();\n"
+            "    if (document.readyState === 'loading') {\n"
+            "      document.addEventListener('DOMContentLoaded', initFitObservers);\n"
+            "      window.addEventListener('load', runFit);\n"
             "    } else {\n"
+            "      initFitObservers();\n"
             "      window.addEventListener('load', runFit);\n"
             "    }\n"
             "  </script>\n"
@@ -856,7 +1455,11 @@ def process_folder(
     _aborted = False
     with open(html_path, "a", encoding="utf-8") as f:
         try:
+            if not data and cancel_check and cancel_check():
+                raise TranslationError("Translation cancelled")
             for i, slide in enumerate(data):
+                if cancel_check and cancel_check():
+                    raise TranslationError("Translation cancelled")
                 slide_num = slide["slide_num"]
                 segments = slide.get("segments", [])
                 img_path = slide["image_path"]
@@ -868,13 +1471,27 @@ def process_folder(
                     ]
                     if not segments_to_trans:
                         continue
+                    raw_txt_hint = (slide.get("lang") or "").strip().lower()
+                    txt_hint = (
+                        raw_txt_hint[:2]
+                        if (
+                            raw_txt_hint
+                            and raw_txt_hint != "unknown"
+                            and raw_txt_hint[:2] in _ISO_TO_LANG_NAME
+                        )
+                        else None
+                    )
                     translations = translate_segments(
                         segments_to_trans,
                         model,
                         lang,
                         batch_size=batch_size,
                         _memo=_memo,
+                        cancel_check=cancel_check,
+                        source_lang_hint=txt_hint,
                     )
+                    if cancel_check and cancel_check():
+                        raise TranslationError("Translation cancelled")
                     for idx, s in enumerate(segments_to_trans):
                         s["translation"] = translations.get(idx, "")
 
@@ -941,63 +1558,141 @@ def process_folder(
                     for s in segments:
                         s["translation"] = ""
                 else:
-                    # F3.9: same-language detection — skip LLM if source = target
-                    same_lang = False
-                    if target_iso:
-                        sample = " ".join(s["text"] for s in segments_to_trans[:5])[
-                            :500
-                        ]
-                        if len(sample.strip()) >= 50:
-                            try:
-                                from langdetect import (  # type: ignore
-                                    DetectorFactory,
-                                    detect_langs as _detect_langs,
-                                )
+                    # F3.8 / F3.9: build paragraph groups first, then perform
+                    # bilingual-safe whole-slide and per-group same_lang checks
+                    groups = _group_segments_into_paragraphs(segments_to_trans)
+                    group_texts = [
+                        " ".join(s["text"] for s in grp).strip() for grp in groups
+                    ]
 
-                                DetectorFactory.seed = 0
-                                langs = _detect_langs(sample)
-                                if (
-                                    langs
-                                    and langs[0].prob > 0.8
-                                    and langs[0].lang[:2] == target_iso[:2]
-                                ):
-                                    same_lang = True
+                    whole_slide_same_lang = False
+                    if target_iso and all(
+                        _text_matches_target_script(gt, target_iso)
+                        for gt in group_texts
+                        if gt
+                    ):
+                        full_sample = " ".join(gt for gt in group_texts if gt)[:1500]
+                        if len(full_sample.strip()) >= 50:
+                            langs = _detect_langs_safe(full_sample)
+                            if (
+                                langs
+                                and langs[0].prob > 0.90
+                                and langs[0].lang[:2] == target_iso[:2]
+                            ):
+                                has_foreign_grp = False
+                                for gt in group_texts:
+                                    if len(gt) >= 20:
+                                        g_langs = _detect_langs_safe(gt)
+                                        if (
+                                            g_langs
+                                            and g_langs[0].lang[:2] != target_iso[:2]
+                                            and g_langs[0].prob > 0.60
+                                        ):
+                                            has_foreign_grp = True
+                                            break
+                                if not has_foreign_grp:
+                                    whole_slide_same_lang = True
                                     logger.info(
-                                        "Slide %d: source lang"
-                                        " '%s' (%.0f%%) matches"
-                                        " target '%s' — copying"
-                                        " without translation.",
+                                        "Slide %d: mono-language '%s' (%.0f%%) matches "
+                                        "target '%s' — preserving without translation.",
                                         slide_num,
                                         langs[0].lang,
                                         langs[0].prob * 100,
                                         target_iso,
                                     )
-                            except Exception:
-                                pass
 
-                    if same_lang:
-                        for s in segments_to_trans:
-                            s["translation"] = s.get("text", "")
+                    if whole_slide_same_lang:
+                        for grp in groups:
+                            for s in grp:
+                                s["translation"] = s.get("text", "")
+                                s["same_lang"] = True
+                                s.pop("redistributed_empty", None)
                     else:
-                        # F3.8: paragraph grouping — translate blocks, redistribute
-                        groups = _group_segments_into_paragraphs(segments_to_trans)
-                        combined = [
-                            {
-                                "text": " ".join(s["text"] for s in grp),
-                                "bbox": grp[0]["bbox"],
-                            }
-                            for grp in groups
-                        ]
-                        block_translations = translate_segments(
-                            combined,
-                            model,
-                            lang,
-                            batch_size=batch_size,
-                            _memo=_memo,
-                        )
+                        to_translate_groups: list[
+                            tuple[list[dict[str, Any]], dict[str, Any]]
+                        ] = []
                         for g_idx, grp in enumerate(groups):
-                            block_text = block_translations.get(g_idx, "")
-                            _redistribute_translation(grp, block_text)
+                            gt = group_texts[g_idx]
+                            grp_same = False
+                            if (
+                                target_iso
+                                and _text_matches_target_script(gt, target_iso)
+                                and len(gt) >= 25
+                                and len(gt.split()) >= 4
+                            ):
+                                g_langs = _detect_langs_safe(gt)
+                                if (
+                                    g_langs
+                                    and g_langs[0].lang[:2] == target_iso[:2]
+                                    and g_langs[0].prob > 0.88
+                                ):
+                                    if target_iso[:2] == "en":
+                                        all_ascii = all(
+                                            ord(c) < 128 for c in gt if c.isalpha()
+                                        )
+                                        if all_ascii or g_langs[0].prob > 0.94:
+                                            grp_same = True
+                                    else:
+                                        grp_same = True
+
+                            if grp_same:
+                                for s in grp:
+                                    s["translation"] = s.get("text", "")
+                                    s["same_lang"] = True
+                                    s.pop("redistributed_empty", None)
+                            else:
+                                for s in grp:
+                                    s.pop("same_lang", None)
+                                to_translate_groups.append(
+                                    (grp, {"text": gt, "bbox": grp[0]["bbox"]})
+                                )
+
+                        if to_translate_groups:
+                            effective_hint: str | None = None
+                            foreign_sample = " ".join(
+                                comb["text"] for _grp, comb in to_translate_groups
+                            )[:800]
+                            if len(foreign_sample.strip()) >= 30:
+                                f_langs = _detect_langs_safe(foreign_sample)
+                                if (
+                                    f_langs
+                                    and f_langs[0].lang[:2] != target_iso[:2]
+                                    and f_langs[0].lang[:2] in _ISO_TO_LANG_NAME
+                                ):
+                                    effective_hint = f_langs[0].lang[:2]
+                            if effective_hint is None:
+                                raw_sl = (slide.get("lang") or "").strip().lower()
+                                if (
+                                    raw_sl
+                                    and raw_sl != "unknown"
+                                    and raw_sl[:2] != target_iso[:2]
+                                    and raw_sl[:2] in _ISO_TO_LANG_NAME
+                                ):
+                                    effective_hint = raw_sl[:2]
+
+                            combined = [comb for _grp, comb in to_translate_groups]
+                            block_translations = translate_segments(
+                                combined,
+                                model,
+                                lang,
+                                batch_size=batch_size,
+                                _memo=_memo,
+                                cancel_check=cancel_check,
+                                source_lang_hint=effective_hint,
+                            )
+                            if cancel_check and cancel_check():
+                                raise TranslationError("Translation cancelled")
+                            for t_idx, (grp, _comb) in enumerate(to_translate_groups):
+                                block_text = block_translations.get(t_idx, "")
+                                _redistribute_translation(grp, block_text)
+                                for s in grp:
+                                    tr_txt = (s.get("translation") or "").strip()
+                                    orig_txt = (s.get("text") or "").strip()
+                                    if tr_txt and (
+                                        " ".join(tr_txt.split()).casefold()
+                                        == " ".join(orig_txt.split()).casefold()
+                                    ):
+                                        s["same_lang"] = True
 
                 with Image.open(img_path) as img:
                     w, h = img.size
@@ -1072,7 +1767,7 @@ def main() -> None:
         process_folder(input_path, args.lang, args.model)
     else:
         for d in sorted(input_path.iterdir()):
-            if d.is_dir():
+            if d.is_dir() and not d.name.startswith("."):
                 process_folder(d, args.lang, args.model)
 
 

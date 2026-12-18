@@ -21,6 +21,7 @@ from loctran.extract import (  # noqa: E402
     _bbox_iou_exceeds,
     _clean_ocr_response,
     _configure_tesseract_path,
+    _extract_digital_words_pdfium,
     _get_cv2,
     _get_ollama,
     _get_ollama_client,
@@ -31,6 +32,8 @@ from loctran.extract import (  # noqa: E402
     _get_tesseract_langs,
     _iso_to_tesseract_lang,
     _missing_dependency_error,
+    _OSD_SCRIPT_TO_TESSERACT,
+    _parse_hocr_words_and_lines,
     _preprocess_image,
     _process_text_file,
     _safe_stem,
@@ -49,6 +52,7 @@ __all__ = [
     # ocr
     "POSSIBLE_TESSERACT_PATHS",
     "TESSERACT_LANG_MAP",
+    "_OSD_SCRIPT_TO_TESSERACT",
     "_configure_tesseract_path",
     "_get_cv2",
     "_get_ollama_client",
@@ -59,6 +63,7 @@ __all__ = [
     "_get_tesseract_langs",
     "_iso_to_tesseract_lang",
     "_missing_dependency_error",
+    "_parse_hocr_words_and_lines",
     "_preprocess_image",
     "check_dependencies",
     "get_segments_hybrid",
@@ -69,8 +74,9 @@ __all__ = [
     "ocr_with_ollama",
     # rasterize
     "rasterize_pdf",
-    # segments
+    # digital / segments
     "_bbox_iou_exceeds",
+    "_extract_digital_words_pdfium",
     "_safe_stem",
     "merge_words",
     # pipeline / orchestration

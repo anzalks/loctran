@@ -86,7 +86,12 @@ def check_ollama() -> dict[str, Any]:
     from loctran.diagnostics import _check_ollama
 
     running, detail = _check_ollama()
-    return {"installed": bool(binary), "running": running, "detail": detail}
+    remote = bool(os.getenv("OLLAMA_HOST", "").strip())
+    return {
+        "installed": bool(binary) or (running and remote),
+        "running": running,
+        "detail": detail,
+    }
 
 
 def check_model(model_name: str) -> dict[str, Any]:
@@ -292,6 +297,15 @@ def install_ollama(progress: ProgressCallback | None = None) -> dict[str, Any]:
         if progress:
             progress("Ollama already running", 100)
         return {"success": True, "detail": "Already running"}
+
+    if os.getenv("OLLAMA_HOST", "").strip():
+        return {
+            "success": False,
+            "detail": (
+                f"Configured OLLAMA_HOST ({os.environ['OLLAMA_HOST']}) is not reachable. "
+                "Start Ollama on the host machine and re-check."
+            ),
+        }
 
     plat = detect_platform()
     system = plat["os"]

@@ -20,12 +20,23 @@ Requirements (dev extras):
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
+import os
+import re
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import urljoin
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
@@ -111,24 +122,49 @@ _CURSOR_JS = f"""
 # ── PDF generation ────────────────────────────────────────────────────────────
 
 
+def _load_demo_fonts() -> tuple[Any, Any, Any, Any]:
+    """Load Unicode-capable TrueType fonts across macOS, Linux, and Windows."""
+    from PIL import ImageFont
+
+    bold_candidates = (
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "C:\\Windows\\Fonts\\arialbd.ttf",
+        "DejaVuSans-Bold.ttf",
+    )
+    reg_candidates = (
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+        "DejaVuSans.ttf",
+    )
+
+    def _pick(paths: tuple[str, ...], size: int) -> Any:
+        for p in paths:
+            try:
+                return ImageFont.truetype(p, size)
+            except OSError:
+                continue
+        return ImageFont.load_default(size)
+
+    return (
+        _pick(bold_candidates, 64),
+        _pick(reg_candidates, 40),
+        _pick(reg_candidates, 36),
+        _pick(bold_candidates, 36),
+    )
+
+
 def generate_french_pdf(output_path: Path) -> None:
     """Write a French single-page PDF about Loctran to *output_path* using Pillow."""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     W, H = 2480, 3508  # A4 at ~300 DPI
     img = Image.new("RGB", (W, H), "white")
     draw = ImageDraw.Draw(img)
-
-    try:
-        title_font = ImageFont.truetype("Helvetica", 64)
-        subtitle_font = ImageFont.truetype("Helvetica", 40)
-        body_font = ImageFont.truetype("Helvetica", 36)
-        bold_font = ImageFont.truetype("Helvetica-Bold", 36)
-    except OSError:
-        title_font = ImageFont.load_default(64)
-        subtitle_font = ImageFont.load_default(40)
-        body_font = ImageFont.load_default(36)
-        bold_font = body_font
+    title_font, subtitle_font, body_font, bold_font = _load_demo_fonts()
 
     y = 180
     draw.text((W // 2, y), "Loctran", fill="black", font=title_font, anchor="mt")
@@ -147,17 +183,17 @@ def generate_french_pdf(output_path: Path) -> None:
         first = lines[0].strip()
         if first.startswith("Loctran -"):
             continue
-        is_header = first.endswith(":") or (len(lines) == 1 and first[0].isdigit())
-        for line in lines:
+        is_header = first.endswith(":") or first[0].isdigit()
+        for idx, line in enumerate(lines):
             stripped = line.strip()
             if not stripped:
                 continue
-            font = bold_font if is_header and line == lines[0] else body_font
+            font = bold_font if (is_header and idx == 0) else body_font
             draw.text((200, y), stripped, fill="black", font=font)
-            y += 48
+            y += 50 if (is_header and idx == 0) else 48
             if y > H - 200:
                 break
-        y += 24
+        y += 26
         if y > H - 200:
             break
 
@@ -165,6 +201,259 @@ def generate_french_pdf(output_path: Path) -> None:
 
 
 # ── Server helpers ────────────────────────────────────────────────────────────
+
+
+_DEMO_TRANSLATIONS: tuple[tuple[str, str], ...] = (
+    ("Traducteur de PDF Local et Prive", "Private Local PDF Translator"),
+    ("Loctran", "Loctran"),
+    (
+        "Fonctionnalites principales :",
+        "Key Features:",
+    ),
+    ("1. Confidentialite totale", "1. Total Privacy"),
+    ("2. OCR avance double passe", "2. Advanced Dual-Pass OCR"),
+    ("3. Interface web intuitive", "3. Intuitive Web Interface"),
+    ("4. Sortie HTML superposee", "4. Spatial HTML Overlay Output"),
+    ("5. Compression PDF integree", "5. Built-In PDF Compression"),
+    ("Installation rapide :", "Quick Installation:"),
+)
+
+
+def _mock_demo_translate(source: str) -> str:
+    cleaned = re.sub(r"\s+", " ", source).strip()
+    lower = cleaned.lower()
+    for fr, en in _DEMO_TRANSLATIONS:
+        if lower == fr.lower():
+            return en
+    if "traducteur de pdf local" in lower and len(cleaned) < 48:
+        return "Private Local PDF Translator"
+    if "fonctionnalit" in lower and "principale" in lower:
+        return "Key Features:"
+    if "confidentialit" in lower and len(cleaned) < 40:
+        return "1. Total Privacy"
+    if "double passe" in lower and len(cleaned) < 42:
+        return "2. Advanced Dual-Pass OCR"
+    if "interface web intuitive" in lower and len(cleaned) < 42:
+        return "3. Intuitive Web Interface"
+    if "sortie html" in lower and len(cleaned) < 42:
+        return "4. Spatial HTML Overlay Output"
+    if "compression pdf" in lower and len(cleaned) < 42:
+        return "5. Built-In PDF Compression"
+    if "installation rapide" in lower and len(cleaned) < 36:
+        return "Quick Installation:"
+    if "logiciel libre de traduction" in lower:
+        return (
+            "Loctran is a free open-source PDF document translator that runs "
+            "entirely locally without an internet connection or API key. It uses "
+            "Ollama to run open-weight language models, guaranteeing complete "
+            "privacy for your sensitive documents."
+        )
+    if "quittent jamais votre machine" in lower:
+        return (
+            "Your files never leave your machine. Loctran communicates exclusively "
+            "with local Ollama on localhost:11434. Zero telemetry, zero analytics, "
+            "zero cloud."
+        )
+    if "double passe ocr" in lower:
+        return (
+            "Tesseract runs a dual-pass OCR scan (standard + inverted image) to "
+            "detect light text on dark or low-contrast backgrounds. Vision models "
+            "such as glm-ocr deliver superior accuracy."
+        )
+    if "tableau de bord web" in lower:
+        return (
+            "A real-time web instrument lets you load a PDF, select source and "
+            "target languages and local models, and monitor every stage of the "
+            "pipeline with an interactive progress bar."
+        )
+    if "fichier html ou les traductions" in lower:
+        return (
+            "The output is a side-by-side HTML report where translations are placed "
+            "at the exact coordinates of the original text, preserving the document "
+            "layout."
+        )
+    if "outil de compression pdf" in lower:
+        return (
+            "Loctran also includes a deterministic PDF compression tool to reduce "
+            "file sizes without proprietary dependencies."
+        )
+    if "pip install loctran" in lower:
+        return cleaned
+    if "illustre les capacites" in lower:
+        return (
+            "This document demonstrates Loctran's translation capabilities. It is "
+            "translated into English, showcasing the full local pipeline."
+        )
+    return cleaned
+
+
+class _DemoMockOllamaHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+    def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_HEAD(self) -> None:
+        self.send_response(200)
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        if self.path.startswith("/api/tags"):
+            self._send_json(
+                {
+                    "models": [
+                        {
+                            "name": "translategemma:4b",
+                            "model": "translategemma:4b",
+                            "modified_at": "2026-05-01T00:00:00Z",
+                            "size": 3_300_000_000,
+                            "digest": "sha256:111111111111",
+                            "details": {
+                                "family": "gemma",
+                                "parameter_size": "4B",
+                                "quantization_level": "Q4_K_M",
+                            },
+                        },
+                        {
+                            "name": "glm-ocr:latest",
+                            "model": "glm-ocr:latest",
+                            "modified_at": "2026-05-01T00:00:00Z",
+                            "size": 2_200_000_000,
+                            "digest": "sha256:222222222222",
+                            "details": {
+                                "family": "glm",
+                                "parameter_size": "2B",
+                                "quantization_level": "Q4_K_M",
+                            },
+                        },
+                    ]
+                }
+            )
+            return
+        if self.path.startswith("/api/version"):
+            self._send_json({"version": "0.5.7"})
+            return
+        raw = b"Ollama is running"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        body_raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            body = json.loads(body_raw.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            body = {}
+
+        if self.path.startswith("/api/show"):
+            self._send_json(
+                {
+                    "modelfile": "# mock vision & translation model",
+                    "parameters": "",
+                    "template": "",
+                    "details": {"family": "gemma"},
+                }
+            )
+            return
+        if self.path.startswith("/api/pull"):
+            self._send_json({"status": "success"})
+            return
+        if self.path.startswith("/api/chat"):
+            messages = body.get("messages", []) or []
+            for msg in messages:
+                imgs = msg.get("images") if isinstance(msg, dict) else None
+                if imgs:
+                    try:
+                        import pytesseract  # type: ignore
+                        from PIL import Image
+
+                        ref = str(imgs[0])
+                        im = (
+                            Image.open(ref)
+                            if len(ref) < 512 and os.path.exists(ref)
+                            else Image.open(io.BytesIO(base64.b64decode(ref)))
+                        )
+                        txt = pytesseract.image_to_string(
+                            im, lang="fra", config="--psm 6"
+                        ).strip()
+                    except Exception:
+                        txt = ""
+                    self._send_json(
+                        {
+                            "model": body.get("model", "glm-ocr:latest"),
+                            "created_at": "2026-05-01T00:00:00Z",
+                            "message": {
+                                "role": "assistant",
+                                "content": txt or "Loctran",
+                            },
+                            "done": True,
+                        }
+                    )
+                    return
+
+            time.sleep(0.35)
+            user_content = ""
+            for msg in reversed(messages):
+                if isinstance(msg, dict) and msg.get("role") == "user":
+                    user_content = str(msg.get("content", ""))
+                    break
+            parts = user_content.split(":\n", 1)
+            src_text = parts[1] if len(parts) == 2 else user_content
+            reply = _mock_demo_translate(src_text)
+            self._send_json(
+                {
+                    "model": body.get("model", "translategemma:4b"),
+                    "created_at": "2026-05-01T00:00:00Z",
+                    "message": {"role": "assistant", "content": reply},
+                    "done": True,
+                }
+            )
+            return
+        self._send_json({"status": "ok"})
+
+
+def _live_ollama_has_models() -> bool:
+    try:
+        with urllib.request.urlopen(
+            "http://127.0.0.1:11434/api/tags", timeout=1.2
+        ) as r:
+            if r.status != 200:
+                return False
+            payload = json.loads(r.read().decode("utf-8", errors="replace"))
+        names = [
+            str(m.get("model") or m.get("name") or "").lower()
+            for m in payload.get("models", [])
+        ]
+        return any("translategemma" in n for n in names) and any(
+            "glm-ocr" in n for n in names
+        )
+    except Exception:
+        return False
+
+
+def _find_free_port(preferred: int) -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if s.connect_ex(("127.0.0.1", preferred)) != 0:
+            return preferred
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _launch_chromium(playwright_obj: Any) -> Any:
+    try:
+        return playwright_obj.chromium.launch(headless=True)
+    except Exception:
+        return playwright_obj.chromium.launch(headless=True, channel="chrome")
 
 
 def _wait_health(base_url: str, timeout: float = 30.0) -> None:
@@ -218,9 +507,7 @@ def _ensure_cursor(page) -> None:
 
 def _snap(page, x: float, y: float) -> None:
     try:
-        page.evaluate(
-            f"window._moveCursor && window._moveCursor({x:.1f},{y:.1f})"
-        )
+        page.evaluate(f"window._moveCursor && window._moveCursor({x:.1f},{y:.1f})")
     except Exception:
         pass
 
@@ -305,8 +592,13 @@ def build_gif(
             canvas = Image.new("RGB", (width, height), (255, 255, 255))
             canvas.paste(img, (0, 0))
             img = canvas
-        # Convert to 192-colour palette for a smaller file
-        img_p = img.convert("P", palette=Image.Palette.ADAPTIVE, colors=192)
+        # Quantize with FASTOCTREE (256 colours, no dithering) so crisp UI
+        # surfaces stay clean and small green live-indicator LEDs keep their hue
+        img_p = img.quantize(
+            colors=256,
+            method=Image.Quantize.FASTOCTREE,
+            dither=Image.Dither.NONE,
+        )
         pil_frames.append(img_p)
         durations.append(max(dur, 20))
 
@@ -327,7 +619,12 @@ def build_gif(
 # ── Demo workflow ─────────────────────────────────────────────────────────────
 
 
-def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
+def run_demo(
+    base_url: str,
+    pdf_path: Path,
+    output_gif: Path,
+    save_dir: Path | None = None,
+) -> None:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -338,10 +635,16 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
         )
 
     frames: list[tuple[bytes, int]] = []
+    target_save_dir = save_dir or (Path(tempfile.gettempdir()) / "loctran_demo_out")
+    target_save_dir.mkdir(parents=True, exist_ok=True)
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page(viewport={"width": 1400, "height": 900})
+        browser = _launch_chromium(p)
+        context = browser.new_context(
+            viewport={"width": 1200, "height": 900},
+            color_scheme="light",
+        )
+        page = context.new_page()
 
         # Intercept the native folder-picker endpoint (can't drive native dialogs)
         def _route(route):
@@ -349,13 +652,7 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
                 route.fulfill(
                     status=200,
                     headers={"Content-Type": "application/json"},
-                    body=json.dumps(
-                        {
-                            "path": str(
-                                Path.home() / "Documents" / "Loctran_Translations"
-                            )
-                        }
-                    ).encode(),
+                    body=json.dumps({"path": str(target_save_dir)}).encode(),
                 )
             else:
                 route.continue_()
@@ -399,10 +696,14 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
                 dz_bb = dz.bounding_box()
                 if dz_bb:
                     cx, cy = move_to(
-                        page, frames,
+                        page,
+                        frames,
                         dz_bb["x"] + dz_bb["width"] / 2,
                         dz_bb["y"] + dz_bb["height"] / 2,
-                        cx, cy, steps=36, total_ms=720,
+                        cx,
+                        cy,
+                        steps=36,
+                        total_ms=720,
                     )
             except Exception:
                 pass
@@ -416,9 +717,14 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
                 _cap(page, frames, 130)
                 page.wait_for_timeout(130)
 
-            # ── Step 4: Configure translation model ───────────────────────
-            print("  Step 4 · Configure translation model")
-            page.wait_for_timeout(600)
+            # ── Step 4: Configure source language & translation model ─────
+            print("  Step 4 · Configure source language & translation model")
+            page.wait_for_timeout(400)
+            try:
+                page.locator("#source-lang-select").select_option("fr")
+                page.locator("#lang-select").select_option("English")
+            except Exception:
+                pass
 
             trans_sel = page.locator("#translate-model")
             trans_sel.wait_for(state="visible", timeout=8000)
@@ -426,10 +732,14 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
             ts_bb = trans_sel.bounding_box()
             if ts_bb:
                 cx, cy = move_to(
-                    page, frames,
+                    page,
+                    frames,
                     ts_bb["x"] + ts_bb["width"] / 2,
                     ts_bb["y"] + ts_bb["height"] / 2,
-                    cx, cy, steps=28, total_ms=560,
+                    cx,
+                    cy,
+                    steps=28,
+                    total_ms=560,
                 )
             page.wait_for_timeout(200)
 
@@ -453,10 +763,14 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
             ai_bb = ai_chk.bounding_box()
             if ai_bb:
                 cx, cy = move_to(
-                    page, frames,
+                    page,
+                    frames,
                     ai_bb["x"] + ai_bb["width"] / 2,
                     ai_bb["y"] + ai_bb["height"] / 2,
-                    cx, cy, steps=25, total_ms=500,
+                    cx,
+                    cy,
+                    steps=25,
+                    total_ms=500,
                 )
             page.wait_for_timeout(180)
             if not ai_chk.is_checked():
@@ -476,10 +790,14 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
                 vs_bb = vis_sel.bounding_box()
                 if vs_bb:
                     cx, cy = move_to(
-                        page, frames,
+                        page,
+                        frames,
                         vs_bb["x"] + vs_bb["width"] / 2,
                         vs_bb["y"] + vs_bb["height"] / 2,
-                        cx, cy, steps=25, total_ms=500,
+                        cx,
+                        cy,
+                        steps=25,
+                        total_ms=500,
                     )
                 page.wait_for_timeout(200)
                 vopts = page.locator("#vision-model option")
@@ -507,10 +825,14 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
             sb_bb = start_btn.bounding_box()
             if sb_bb:
                 cx, cy = move_to(
-                    page, frames,
+                    page,
+                    frames,
                     sb_bb["x"] + sb_bb["width"] / 2,
                     sb_bb["y"] + sb_bb["height"] / 2,
-                    cx, cy, steps=30, total_ms=600,
+                    cx,
+                    cy,
+                    steps=30,
+                    total_ms=600,
                 )
             page.wait_for_timeout(300)
             _cap(page, frames, 500)  # hover on the Start button
@@ -524,7 +846,9 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
                 page.wait_for_timeout(200)
 
             # Wait for the progress bar to appear
-            page.wait_for_selector("#progress-section.active", state="visible", timeout=20000)
+            page.wait_for_selector(
+                "#progress-section.active", state="visible", timeout=20000
+            )
             for _ in range(4):
                 _cap(page, frames, 250)
                 page.wait_for_timeout(250)
@@ -536,9 +860,7 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
                 # Short frame duration → fast playback in the assembled GIF
                 _cap(page, frames, 40)
                 try:
-                    complete = (
-                        page.locator("#result-section.active").count() > 0
-                    )
+                    complete = page.locator("#result-section.active").count() > 0
                     if complete:
                         break
                 except Exception:
@@ -560,28 +882,23 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
             rl_bb = result_link.bounding_box()
             if rl_bb:
                 cx, cy = move_to(
-                    page, frames,
+                    page,
+                    frames,
                     rl_bb["x"] + rl_bb["width"] / 2,
                     rl_bb["y"] + rl_bb["height"] / 2,
-                    cx, cy, steps=30, total_ms=600,
+                    cx,
+                    cy,
+                    steps=30,
+                    total_ms=600,
                 )
             page.wait_for_timeout(300)
             _cap(page, frames, 550)  # hover on result link
 
+            href = page.get_attribute("#result-link", "href") or ""
+            if href and href != "#":
+                page.goto(urljoin(base_url, href), wait_until="networkidle")
             result_page = page
-            try:
-                with page.context.expect_page(timeout=8000) as new_pg_info:
-                    page.mouse.click(
-                        rl_bb["x"] + rl_bb["width"] / 2,
-                        rl_bb["y"] + rl_bb["height"] / 2,
-                    )
-                result_page = new_pg_info.value
-                result_page.wait_for_load_state("networkidle")
-            except Exception:
-                href = page.get_attribute("#result-link", "href") or ""
-                if href:
-                    page.goto(urljoin(base_url, href), wait_until="networkidle")
-                result_page = page
+            result_page.wait_for_timeout(600)
 
             _inject_cursor(result_page)
             _snap(result_page, 700, 450)
@@ -603,6 +920,7 @@ def run_demo(base_url: str, pdf_path: Path, output_gif: Path) -> None:
                 result_page.wait_for_timeout(160)
 
         finally:
+            context.close()
             browser.close()
 
     total = len(frames)
@@ -626,7 +944,9 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Output files are written to demo/ in the project root.",
     )
-    p.add_argument("--host", default="127.0.0.1", help="Server host (default: 127.0.0.1)")
+    p.add_argument(
+        "--host", default="127.0.0.1", help="Server host (default: 127.0.0.1)"
+    )
     p.add_argument("--port", default=8000, type=int, help="Server port (default: 8000)")
     p.add_argument(
         "--gif",
@@ -645,7 +965,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    base_url = f"http://{args.host}:{args.port}"
+    port = args.port if args.no_server else _find_free_port(args.port)
+    base_url = f"http://{args.host}:{port}"
     gif_path: Path = args.gif or (DEMO_DIR / "loctran_demo.gif")
 
     # ── Generate the French PDF ───────────────────────────────────────────────
@@ -655,46 +976,79 @@ def main() -> int:
     generate_french_pdf(pdf_path)
     print(f"✓ PDF: {pdf_path}")
 
-    # ── Start server (unless --no-server) ────────────────────────────────────
-    server_proc = None
-    if not args.no_server:
-        print("Starting Loctran server …")
-        server_proc = subprocess.Popen(
-            [
-                sys.executable, "-m", "loctran.cli", "serve",
-                "--no-browser", "--no-desktop",
-                "--host", args.host,
-                "--port", str(args.port),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
+    mock_ollama: ThreadingHTTPServer | None = None
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if (
+        not args.no_server
+        and not env.get("OLLAMA_HOST")
+        and not _live_ollama_has_models()
+    ):
+        mock_ollama = ThreadingHTTPServer(("127.0.0.1", 0), _DemoMockOllamaHandler)
+        mock_port = mock_ollama.server_address[1]
+        threading.Thread(target=mock_ollama.serve_forever, daemon=True).start()
+        env["OLLAMA_HOST"] = f"http://127.0.0.1:{mock_port}"
+        print(f"Started in-process mock Ollama server at {env['OLLAMA_HOST']}")
+
+    with tempfile.TemporaryDirectory(prefix="loctran_demo_gif_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        env.setdefault("LOCTRAN_HOME", str(tmp_root / "home"))
+        save_dir = tmp_root / "outputs"
+
+        # ── Start server (unless --no-server) ────────────────────────────────
+        server_proc = None
+        if not args.no_server:
+            print(f"Starting Loctran server on {base_url} …")
+            server_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "loctran.cli",
+                    "serve",
+                    "--no-browser",
+                    "--no-desktop",
+                    "--host",
+                    args.host,
+                    "--port",
+                    str(port),
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                _wait_health(base_url)
+                print("✓ Server ready")
+            except TimeoutError as exc:
+                print(f"✗ {exc}", file=sys.stderr)
+                if server_proc.stdout:
+                    out = server_proc.stdout.read1(4000).decode(errors="replace")  # type: ignore[attr-defined]
+                    if out:
+                        print(f"Server log:\n{out}", file=sys.stderr)
+                _stop_server(server_proc)
+                if mock_ollama is not None:
+                    mock_ollama.shutdown()
+                    mock_ollama.server_close()
+                return 1
+
+        # ── Run the demo ──────────────────────────────────────────────────────
         try:
-            _wait_health(base_url)
-            print("✓ Server ready")
-        except TimeoutError as exc:
-            print(f"✗ {exc}", file=sys.stderr)
-            if server_proc.stdout:
-                out = server_proc.stdout.read1(4000).decode(errors="replace")  # type: ignore[attr-defined]
-                if out:
-                    print(f"Server log:\n{out}", file=sys.stderr)
-            _stop_server(server_proc)
+            run_demo(base_url, pdf_path, gif_path, save_dir=save_dir)
+            return 0
+        except Exception as exc:
+            print(f"✗ Demo failed: {exc}", file=sys.stderr)
+            import traceback
+
+            traceback.print_exc()
             return 1
-
-    # ── Run the demo ──────────────────────────────────────────────────────────
-    try:
-        run_demo(base_url, pdf_path, gif_path)
-        return 0
-    except Exception as exc:
-        print(f"✗ Demo failed: {exc}", file=sys.stderr)
-        import traceback
-
-        traceback.print_exc()
-        return 1
-    finally:
-        if server_proc is not None:
-            print("Stopping server …")
-            _stop_server(server_proc)
+        finally:
+            if server_proc is not None:
+                print("Stopping server …")
+                _stop_server(server_proc)
+            if mock_ollama is not None:
+                mock_ollama.shutdown()
+                mock_ollama.server_close()
 
 
 if __name__ == "__main__":

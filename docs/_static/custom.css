@@ -1,0 +1,49 @@
+/* Loctran Sphinx documentation overrides: lavender-stone light, plum-obsidian dark, muted-purple accents */
+
+:root {
+  --loctran-bg-light: #F5F3F7;
+  --loctran-surface-light: #FFFFFF;
+  --loctran-surface-secondary-light: #EEEAF3;
+  --loctran-border-light: #E4DFEC;
+  --loctran-fg-light: #241E30;
+  --loctran-accent-light: #6B5A8E;
+
+  --loctran-bg-dark: #121016;
+  --loctran-surface-dark: #18151E;
+  --loctran-surface-elevated-dark: #201C27;
+  --loctran-border-dark: #282331;
+  --loctran-fg-dark: #EAE6F2;
+  --loctran-accent-dark: #9E8EC2;
+}
+
+.sidebar-logo {
+  max-width: 196px;
+  height: auto;
+}
+
+article img {
+  border-radius: 10px;
+  border: 1px solid var(--color-background-border, #E4DFEC);
+}
+
+article img[alt="Loctran logo"] {
+  border: none;
+  border-radius: 0;
+  max-width: 380px;
+}
+
+div.highlight pre {
+  border-radius: 8px;
+  border: 1px solid var(--color-background-border, #E4DFEC);
+}
+
+table.docutils {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+table.docutils th,
+table.docutils td {
+  border-color: var(--color-background-border, #E4DFEC);
+  padding: 0.55rem 0.75rem;
+}

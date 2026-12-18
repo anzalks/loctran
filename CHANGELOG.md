@@ -1,100 +1,97 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
-The format is based on [Keep a Changelog](https://keepachangelog.com/) and this project adheres to Semantic Versioning where practical.
+All notable changes to this project are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/) and this project adheres to Semantic Versioning where practical.
+
+## [Unreleased]
+
+### Added
+- Deterministic vector brand generator (`scripts/generate_logo.py` and `make logo`) producing adaptive light/dark `loctran/server/static/logo.svg`, `loctran/server/static/logo-mark.svg`, and high-resolution transparent `loctran/server/static/logo.png`.
+- Muted macOS Human Interface Guidelines (HIG) Web UI redesign featuring lavender-stone light (`#F5F3F7`) and plum-obsidian dark (`#121016` / `#18151E`) palettes with unified muted-purple accents (`#6B5A8E` / `#9E8EC2`), a 3-way `Light | Dark | System` appearance segmented control with live OS color-scheme sync, `0.5px` Retina hairlines, and a 4-stage pipeline telemetry strip.
+- CLI directory batch input for `loctran translate`, `--source-lang` ISO/Tesseract language selection, `--ocr-model` vision OCR model flag, and `LOCTRAN_HOME` runtime state directory configuration.
+- Cooperative mid-pipeline cancellation (`cancel_check`) across `process_file`, `translate_segments`, `process_folder`, and the FastAPI `/cancel/{job_id}` endpoint.
+- Sphinx documentation suite (`docs/` using Furo, MyST-Parser, and `sphinx-copybutton`), `docs` optional dependency group in `pyproject.toml`, `make docs` strict build target, and Read the Docs v2 configuration (`.readthedocs.yaml`).
+
+### Changed
+- Web UI JavaScript now loads exclusively from `loctran/server/static/app.js` with zero inline scripts, zero inline DOM event attributes, zero emoji glyphs (pure vector SVG icons via `createElementNS`), and zero `innerHTML` sinks.
+- FastAPI security hardening: enforced `$LOCTRAN_HOME/uploads` directory confinement on `/process`, `/convert`, and temporary upload deletion, isolated `/view/` routes to completed translation directories, added same-origin Cross-Site Request Forgery (CSRF) validation (`Origin` and `Sec-Fetch-Site`), applied strict `script-src 'self'` Content Security Policy (CSP) headers on UI routes, and removed import-time directory creation side effects.
+- Hermetic pytest fixture isolation redirecting `HOME` and `LOCTRAN_HOME` into temporary directories so running `pytest` leaves zero artifacts in `~/.loctran`.
+- Removed 5 heavy runtime dependencies (`opencv-python-headless`, `pdfplumber`, `psutil`, `rich`, `tqdm`, reducing installed wheel footprint by ~192 MB) and pruned `docs/screenshots` from PyPI source distributions: digital PDF character extraction now runs through `pypdfium2` (`get_textpage()`), OCR image preprocessing uses pure-Pillow Gaussian adaptive thresholding, system RAM estimation uses Python `os.sysconf` and `ctypes`, and CLI diagnostics use Click ANSI output with lazy top-level imports.
+- Accelerated extraction, compression, translation, and overlay rendering via single-pass Tesseract hOCR word and line-height parsing, adaptive PDF rasterization (`144 DPI` on digital pages, `288 DPI` on OCR pages), `ThreadPoolExecutor` page parallelism, scale-hoisted PDF compression (at most 3 PDFium renders across 9 quality candidates), single-decode Pillow background sampling in `get_overlay_html()`, cached `ollama.Client` instances, and bounded concurrent TranslateGemma workers (`LOCTRAN_TRANSLATE_WORKERS`, default `2`).
+- Replaced hardcoded `tesseract-ocr-all` and editable install in `Dockerfile` with a configurable `TESSERACT_LANGS` build argument (9 core language packs by default, saving ~350 MB) and non-editable `pip install --no-cache-dir .`.
+
+### Fixed
+- Multi-page PDF-to-image conversions in `loctran/server/compress.py` and `loctran/server/server.py` now return the generated `<stem>_compressed_pages.zip` archive path, resolving HTTP 404 download errors on multi-page PDF exports.
+- TranslateGemma (`translategemma:*`) translation calls now use a direct single-turn passage prompt instead of multi-item JSON arrays, eliminating JSON parse retries on 4B and 12B checkpoints.
+- Multi-segment paragraph redistribution now slices scripts without word spaces (Chinese, Japanese, Korean, Thai, Lao, Khmer, and Myanmar) proportionally by character count and suppresses empty trailing boxes instead of rendering false untranslated placeholders.
+- Full-page Vision OCR segments (`AI OCR (Page)`) now initialize overlay font sizing at `2.0cqw` before `fitBox` runs instead of scaling to full-page height.
+- Startup Ollama daemon check now probes `is_ollama_reachable()` before spawning `ollama serve`, preventing duplicate daemon launches and protecting pre-existing user Ollama instances on shutdown.
+- Web UI error handling now places `#error-panel` outside `#upload-section`, maps `#source-lang-select` options to canonical ISO codes, and validates installed vision models before starting Vision OCR jobs.
+- Overlay report rendering now wraps box text inside `.translated-span` (`margin: auto 0`) with `ResizeObserver` and font-load refitting, vertical ink-row clearance over detached diacritics, border-safe horizontal heading expansion with East-Asian (`W`/`F`) width estimation, Right-to-Left (RTL) right alignment and leftward expansion, dark-surface-safe hover outlines, and native-typography preservation on target-language segments.
+- Digital PDF extraction now rejects corrupted `/ToUnicode` and visual-order Indic CMap layers (falling back to 288 DPI OCR), supplements clean digital text with OCR when pages contain uncovered embedded raster images (`FPDF_PAGEOBJ_IMAGE`), blocks cross-script paragraph merging, normalizes dark-background scans before OSD and `langdetect`, supports `+`-combined `--source-lang` multi-pack codes (`hi+ta`, `hin+tam`), and formats `translategemma` requests with Google's official `{SOURCE_LANG} ({SOURCE_CODE}) to {TARGET_LANG} ({TARGET_CODE})` prompt template.
 
 ## [0.1.6] - 2026-07-24
 
 ### Fixed
-- **Overlay font sizes now match the source**: exact per-segment font sizes (`font_px`) survive paragraph merging; multi-line paragraph boxes are no longer collapsed to 1.5 line heights; client-side font fitting measures the real DOM layout (`scrollWidth`/`scrollHeight`) instead of a canvas approximation, keeps the source-derived size whenever the translation fits, and refits on window resize.
-- **OCR quality**: Tesseract now reads the raw rasterized image first — adaptive-threshold preprocessing garbled clean high-DPI pages and is now only a fallback for low-contrast scans.
-- **Paragraph layout**: merge threshold tightened to 0.9× line height so separate paragraphs stay apart; translation block grouping uses line height instead of bbox height, keeping each translated paragraph in its own box.
-- fix Pillow getdata deprecation
-- validate LLM translations, repair dropped batch items, remove unsafe positional shifting, pass decoration segments through untouched.
-- fix word fragmentation from extra_attrs that displaced overlay boxes (sizes now sourced from page.chars).
+- **Overlay font sizes match source geometry**: Per-segment font sizes (`font_px`) survive paragraph merging, multi-line paragraph boxes are no longer collapsed to 1.5 line heights, and client-side font fitting measures real DOM layout (`scrollWidth` and `scrollHeight`) instead of a canvas approximation while refitting on window resize.
+- **OCR quality**: Tesseract reads the raw rasterized image first because adaptive-threshold preprocessing degraded clean high-DPI pages and is now reserved as a fallback for low-contrast scans.
+- **Paragraph layout**: Tightened the merge threshold to 0.9x line height so separate paragraphs stay apart, and switched translation block grouping to line height instead of bounding-box height so each translated paragraph remains in its own box.
+- Replaced deprecated Pillow `getdata` calls.
+- Validated LLM translations, repaired dropped batch items individually, removed positional index shifting, and passed decoration-only segments through untouched.
+- Fixed word fragmentation from `extra_attrs` that displaced overlay boxes by reading character font sizes directly from `page.chars`.
 
 ### Added
-- add python 3.13 support
-- ship py.typed
-- add repo hygiene files
-- add real-tesseract integration job in ci
-- raise the coverage gate
-- single-source the version
+- Added Python 3.13 support to packaging metadata and CI matrix.
+- Shipped `loctran/py.typed` PEP 561 marker.
+- Added repository hygiene and security policy files (`SECURITY.md`, `THIRD_PARTY_LICENSES.md`, `CLA.md`).
+- Added a live Tesseract OCR integration job in GitHub Actions CI.
+- Raised the automated test coverage gate.
+- Single-sourced package version lookup through `importlib.metadata`.
 
 ### Infrastructure
-- CI: pin ruff version and lint rule selection so linter upgrades can't break CI silently; fix mypy errors surfaced by newer Pillow type stubs.
-- Release tooling: repair `scripts/bump_version.py` after version single-sourcing; add guard rails (version ordering, changelog check, tag collision, behind-origin check) and a `--release-current` mode to tag the current version without bumping.
+- Pinned `ruff` version and explicit lint rule selection in CI so upstream linter upgrades do not break builds unexpectedly, and resolved `mypy` diagnostics under newer Pillow type stubs.
+- Repaired `scripts/bump_version.py` for single-sourced versions and added preflight guard rails (version ordering, changelog section check, tag collision check, behind-origin check, and `--release-current`).
 
 ## [0.1.3] - 2026-07-21
 
 ### Fixed
-- **AI OCR crash**: full-page AI OCR fallback produced `bbox: None` segments that crashed the translation pipeline and overlay renderer. Segments now get a full-page bounding box.
-- **OCR confidence filter**: `min_conf` parameter was accepted but ignored — inverted-pass words with confidence as low as 1 leaked through and could overwrite better normal-pass words.
-- **Ollama SDK compatibility**: `translate.py`, `diagnostics.py` used dict-style access (`resp["models"]`) that breaks with newer Ollama SDK versions returning Pydantic objects. Now handles both.
-- **`--debug` flag ignored**: server logging was configured at import time before the CLI set `LOCTRAN_DEBUG`. Added `reconfigure_logging()` called after env var is set.
-- **Orphaned ollama process**: `setup_deps.py` started `ollama serve` via `Popen` but discarded the handle. Now stored in `_ollama_proc` for cleanup on exit.
-- **Conversion progress not persisted**: `run_conversion`'s progress updates wrote to in-memory dict only, skipping `upsert_job()`. Server restart during conversion lost all state.
-- **Windows Tesseract path**: hardcoded `C:\Users\AppData\...` was structurally wrong. Now uses `Path.home() / "AppData" / ...` for the actual user directory.
-- **Dead loop in translate.py**: `for s in segments_to_trans` inside `if not segments_to_trans` never executed. Fixed to iterate the unfiltered `segments` list.
-- **None-bbox segments in renderer**: `render.py` and `_group_segments_into_paragraphs` now gracefully handle segments without bounding boxes (from text files and AI OCR).
-- **Model name matching**: `diagnostics.py` used `startswith` to match model names, causing false positives. Now compares base names exactly.
-- **Path validation**: `/process` and `/convert` endpoints now log a warning when `saved_path` is outside `UPLOAD_DIR`.
+- **AI OCR full-page bounding box**: Full-page Vision OCR fallback previously emitted `bbox: None` segments that crashed the translation pipeline and overlay renderer, and now assigns a full-page bounding box.
+- **OCR confidence filter**: Enforced the `min_conf` threshold so low-confidence inverted-pass words no longer overwrite higher-confidence normal-pass words.
+- **Ollama SDK compatibility**: Updated `translate.py` and `diagnostics.py` to support both dictionary responses and Pydantic model objects returned by newer `ollama` Python SDK releases.
+- **`--debug` flag initialization**: Added `reconfigure_logging()` so setting `LOCTRAN_DEBUG=1` from the CLI updates server logger levels after module import.
+- **Managed Ollama subprocess tracking**: Stored the `Popen` handle created by `setup_deps.py` in `_ollama_proc` for clean exit termination.
+- **Conversion job persistence**: Persisted `run_conversion` progress updates through `upsert_job()` in SQLite so job state survives server restarts.
+- **Windows Tesseract user path**: Replaced hardcoded `C:\Users\AppData\...` lookup with `Path.home() / "AppData" / ...`.
+- **Empty-translation fallback loop**: Fixed `translate.py` to iterate the unfiltered `segments` list when no translatable segments are present.
+- **Null bounding-box handling**: Updated `render.py` and `_group_segments_into_paragraphs` to handle segments without bounding boxes from plain-text inputs.
+- **Exact model tag matching**: Replaced prefix `startswith` matching in `diagnostics.py` with normalized tag comparisons.
+- **Upload path warning**: Logged a warning on `/process` and `/convert` when `saved_path` fell outside `UPLOAD_DIR`.
 
 ### Changed
-- **CI**: removed duplicate `typecheck` job; bumped actions to v5 for Node.js 20+ compatibility.
-- **Tests**: comprehensive coverage uplift — 415 tests, 89% overall coverage (extract.py 96%, translate.py 92%, server.py 82%).
-- **Test reliability**: eliminated race conditions in pull-model and setup-install tests by mocking `threading.Thread`; made path assertions OS-independent for Windows CI.
-- **Bump script**: added preflight checks (dirty tree, wrong branch), replaced blind string replace in docs with targeted regexes, reordered tag/push to avoid orphaned tags, extended version regex for PEP 440.
+- **CI**: Removed duplicate `typecheck` job and upgraded GitHub Actions to v5 for Node.js 20+ runners.
+- **Tests**: Expanded test suite to 415 tests at 89% overall coverage (`extract.py` 96%, `translate.py` 92%, `server.py` 82%).
+- **Test determinism**: Eliminated threading races in model-pull and setup-install unit tests and made path assertions OS-independent for Windows CI.
+- **Release script**: Added dirty-tree and branch preflight checks, targeted version regexes in documentation updates, tag-after-push ordering, and PEP 440 pre-release version matching.
 
-### Previous — Full audit fixes (F1.1–F7.9)
-
-#### Fixed
-- **Extraction / OCR (F1.x)**: page-range clamp, DPI cap, empty-text guard, timeout, retry on OCR failure, correct language mapping for Tesseract.
-- **Overlay rendering (F2.x)**: font fallback chain, bounding-box clamp, alpha-channel handling for PNG overlays.
-- **Translation layer (F3.x)**: streaming chunk assembly, source-language pass-through, LLM timeout propagation.
-- **Server & lifecycle (F4.x)**: WAL-mode SQLite with threading lock, stale-upload cleanup, semaphore-limited concurrency, cancel endpoint, AppleScript injection fix, sanitised file names, graceful shutdown grace period.
-- **Frontend UX (F5.x)**: inline error panel (replaces `alert()`), monotonic 0–100 % progress, role-filtered model lists, source-language selector, cancel button, 50 MB client-side size check.
-- **Compression (F6.x)**: image→PDF now writes real PDF; PNG output no longer saved as JPEG bytes; all PDF pages converted (zip when >1); best-effort fallback copies original when every attempt enlarges the file; `print` replaced with `logger`.
-- **Packaging & model policy (F7.x)**: removed unused deps (`fpdf`, `markdown`, `websockets`, `requests`); dead `ocr`/`server` extras removed; `opencv-python-headless` added to default deps; `.dockerignore` added; `OLLAMA_HOST` documented in Dockerfile; `normalize_model_tag` helper; `should_warn_large_model` now uses `size × 0.7 GiB` heuristic; `choose_startup_model` simplified.
-
-### 2026-05-14
-- Migrated model stack to dual-model operation: OCR uses `glm-ocr`, translation uses `translategemma:4b`, with `translategemma:12b` documented as an optional quality tier.
-- Updated docs and diagnostics to require both OCR and translation models.
-
-### Added
-- `scripts/capture_screenshots.py` for reproducible, headless UI screenshots.
-- `Makefile` target `screenshots` to regenerate README screenshots.
-
-### Changed
-- README screenshots now live in `docs/screenshots/`.
-- Documentation commands updated to current CLI usage (`loctran serve`, `loctran translate`).
-- CI now validates package build artifacts with `python -m build` and `twine check`.
-
-### Fixed
-- Mypy errors in `loctran/server/compress.py` that caused CI failures.
-- Packaging config no longer references a missing `launcher.py` module.
+### Earlier Audit Fixes (F1.1 to F7.9)
+- **Extraction and OCR (F1.x)**: Added page-range clamping, DPI cap, empty-text guard, request timeouts, OCR retry logic, and ISO-to-Tesseract language mapping.
+- **Overlay rendering (F2.x)**: Added extended Latin/CJK/Indic/Arabic font fallback stack, bounding-box clamping, and PNG alpha-channel conversion.
+- **Translation layer (F3.x)**: Added streaming chunk assembly, source-language pass-through, and LLM timeout propagation.
+- **Server and lifecycle (F4.x)**: Added WAL-mode SQLite persistence with thread locking, stale-upload cleanup, 2-job concurrency semaphore, `/cancel` endpoint, AppleScript string escaping, filename sanitization, and 30-second shutdown grace period.
+- **Frontend UX (F5.x)**: Replaced `alert()` dialogs with an inline error panel, enforced monotonic 0% to 100% progress updates, added role-filtered model selectors, source-language dropdown, cancel button, and 50 MB client-side file size check.
+- **Compression (F6.x)**: Fixed image-to-PDF output format, preserved real PNG encoding on `.png` targets, packaged multi-page PDF-to-image conversions as `.zip`, returned original files when every compression attempt increased byte size, and routed diagnostics through `logging`.
+- **Packaging and model policy (F7.x)**: Removed unused dependencies (`fpdf`, `markdown`, `websockets`, `requests`) and obsolete extras, added `opencv-python-headless` to core dependencies, added `.dockerignore`, documented `OLLAMA_HOST` in `Dockerfile`, added `normalize_model_tag`, and switched large-model RAM warnings to `size_b * 0.7 GiB`.
+- **Dual-model migration (2026-05-14)**: Switched defaults to `glm-ocr` for OCR and `translategemma:4b` for translation (with `translategemma:12b` documented for 16 GB+ hosts), added `scripts/capture_screenshots.py` and `make screenshots`, moved README screenshots into `docs/screenshots/`, and added `python -m build` plus `twine check` validation in CI.
 
 ## [0.1.1b1] - 2026-05-13
 
 ### Added
-- Full package rename from `deepseek_translator` to `loctran`.
-- `loctran-doctor` command: coloured dependency check table via `rich`.
-- `--batch-size` CLI flag to control LLM translation chunk size.
-- SQLite-backed job persistence (`~/.loctran/jobs.db`) — jobs survive server restarts.
-- `loctran/server/store.py`: `init_db`, `upsert_job`, `get_job`, `list_active_jobs`, `cleanup_old_jobs`.
-- Apache 2.0 `LICENSE` file.
-- `CONTRIBUTING.md` with development setup and PR guidelines.
-- GitHub issue templates (bug report, feature request).
-- GitHub PR template with checklist.
-- `Dockerfile` for containerised deployment.
+- Renamed package from `deepseek_translator` to `loctran`.
+- Added `loctran-doctor` console script rendering dependency health tables with `rich` and a plain-text fallback.
+- Added `--batch-size` CLI flag to control LLM translation chunk size.
+- Added SQLite job persistence (`~/.loctran/jobs.db`) via `loctran/server/store.py` (`init_db`, `upsert_job`, `get_job`, `list_active_jobs`, `cleanup_old_jobs`).
+- Added `CONTRIBUTING.md`, GitHub issue and pull request templates, and `Dockerfile`.
 
 ### Changed
-- Translation default model was reduced from a large high-memory profile to a smaller profile that runs on most hardware.
-- `_stop_ollama()` in `server.py` now tracks whether Ollama was pre-existing and never terminates a user's Ollama instance — uses `_ollama_proc` PID handle instead of `pkill -f`.
-- `_start_ollama_if_needed()` added to lifespan startup: starts Ollama if not already running.
-- Improved `diagnostics.py`: version detection, language count, model pull status, `rich` table output with plain-text fallback.
-- `translate_segments` and `process_folder` now accept `batch_size` parameter.
-
-### Fixed
-- Server would previously call `pkill -f ollama` on shutdown, killing unrelated Ollama processes on the machine.
-
+- Reduced default translation model footprint so standard 8 GB and 16 GB laptops run out of the box.
+- Updated `_start_ollama_if_needed()` and `_stop_ollama()` in `server.py` to track `_ollama_proc` PID handles rather than calling `pkill -f ollama`.
+- Added `batch_size` parameter to `translate_segments` and `process_folder`.

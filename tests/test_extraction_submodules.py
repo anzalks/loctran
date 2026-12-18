@@ -65,6 +65,16 @@ class TestSegmentsSubmodule:
         assert callable(merge_words)
 
 
+class TestDigitalSubmodule:
+    def test_digital_exports_importable(self):
+        import loctran.extraction.digital as digital
+        from loctran.extraction.digital import _get_pdfplumber, merge_words
+
+        assert callable(merge_words)
+        assert callable(_get_pdfplumber)
+        assert digital.merge_words is merge_words
+
+
 class TestPipelineSubmodule:
     def test_process_file_importable(self):
         from loctran.extraction.pipeline import process_file

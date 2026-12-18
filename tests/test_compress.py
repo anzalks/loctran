@@ -1,8 +1,6 @@
-# Copyright 2026 Anzal KS
-#
-# Licensed under the Apache License, Version 2.0 (the "License"); you may not
-# use this file except in compliance with the License.  You may obtain a copy
-# of the License at  http://www.apache.org/licenses/LICENSE-2.0
+# Loctran — Private AI PDF Translator
+# Copyright (C) 2026 Anzal K Shahul
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Tests for loctran.server.compress."""
 
@@ -101,6 +99,31 @@ class TestCompressPdfSafe:
 
         assert result["compressed_size"] <= original_size
         assert result["compressed_size"] <= original_size
+
+    def test_compress_hoists_page_render_once_per_scale(self, tmp_path):
+        """compress_pdf_safe renders each PDF page once per scale (3 renders, not 9)."""
+        from PIL import Image as PILImage
+
+        src = _minimal_pdf(tmp_path / "hoist.pdf")
+        dst = tmp_path / "hoist_out.pdf"
+
+        tiny = PILImage.new("RGB", (8, 8), color=(180, 180, 180))
+        fake_page = MagicMock()
+        fake_bitmap = MagicMock()
+        fake_bitmap.to_pil.return_value = tiny
+        fake_page.render.return_value = fake_bitmap
+
+        fake_doc = MagicMock()
+        fake_doc.__len__ = MagicMock(return_value=1)
+        fake_doc.__getitem__ = MagicMock(return_value=fake_page)
+
+        with patch("loctran.server.compress.pdfium.PdfDocument", return_value=fake_doc):
+            from loctran.server.compress import compress_pdf_safe
+
+            # target_size=1 forces evaluating all 3 scales x 3 qualities (9 combos)
+            compress_pdf_safe(str(src), str(dst), target_size=1)
+
+        assert fake_page.render.call_count == 3
 
 
 # ---------------------------------------------------------------------------
@@ -218,8 +241,41 @@ class TestCompressFile:
         with patch("loctran.server.compress.pdfium.PdfDocument", return_value=fake_doc):
             from loctran.server.compress import compress_file
 
-            compress_file(str(src), str(dst), target_size=1024 * 1024)
+            res = compress_file(str(src), str(dst), target_size=1024 * 1024)
         assert dst.exists()
+        assert res["output_path"] == str(dst)
+
+    def test_multipage_pdf_to_png_produces_zip(self, tmp_path):
+        """Multi-page PDF -> PNG creates {stem}_pages.zip and returns its output_path."""
+        import zipfile
+        from PIL import Image as PILImage
+
+        src = tmp_path / "multi.pdf"
+        src.write_bytes(b"%PDF-1.4\n" + b"x" * 200)
+        dst = tmp_path / "multi_compressed.png"
+
+        tiny = PILImage.new("RGB", (6, 6), color=(64, 128, 192))
+        fake_page = MagicMock()
+        fake_bitmap = MagicMock()
+        fake_bitmap.to_pil.return_value = tiny
+        fake_page.render.return_value = fake_bitmap
+        fake_doc = MagicMock()
+        fake_doc.__getitem__ = MagicMock(return_value=fake_page)
+        fake_doc.__len__ = MagicMock(return_value=2)
+
+        with patch("loctran.server.compress.pdfium.PdfDocument", return_value=fake_doc):
+            from loctran.server.compress import compress_file
+
+            res = compress_file(str(src), str(dst), target_size=1024 * 1024)
+
+        expected_zip = tmp_path / "multi_compressed_pages.zip"
+        assert res["output_path"] == str(expected_zip)
+        assert expected_zip.exists()
+        with zipfile.ZipFile(expected_zip, "r") as zf:
+            assert sorted(zf.namelist()) == [
+                "multi_compressed_p001.png",
+                "multi_compressed_p002.png",
+            ]
 
 
 class TestFormatSizeTB:

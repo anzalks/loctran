@@ -11,6 +11,7 @@ from loctran.extract import (  # noqa: F401
     _get_pillow_image,
     _get_pytesseract,
     _missing_dependency_error,
+    _parse_hocr_words_and_lines,
     check_dependencies,
     get_segments_hybrid,
     process_individual_segment,

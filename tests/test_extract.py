@@ -1,16 +1,6 @@
-# Copyright 2026 Anzal KS
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# Loctran — Private AI PDF Translator
+# Copyright (C) 2026 Anzal K Shahul
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Integration tests for extract.process_file.
 
@@ -137,16 +127,14 @@ class TestProcessFilePdf:
         fake_result = dict(_FAKE_PAGE_RESULT)
         fake_result["image_path"] = str(image_paths[0]) if image_paths else None
 
-        pool_mock = MagicMock()
-        pool_mock.__enter__ = lambda s: s
-        pool_mock.__exit__ = MagicMock(return_value=False)
-        pool_mock.imap.return_value = iter([fake_result])
-
         return {
+            "loctran.extract._probe_pdf_digital_pages": MagicMock(
+                return_value=(None, {})
+            ),
             "loctran.extract.rasterize_pdf": MagicMock(
                 return_value=[str(p) for p in image_paths]
             ),
-            "loctran.extract.multiprocessing.Pool": MagicMock(return_value=pool_mock),
+            "loctran.extract.process_page": MagicMock(return_value=fake_result),
             "loctran.extract.detect_langs": MagicMock(
                 return_value=[MagicMock(lang="en")]
             ),
@@ -208,16 +196,9 @@ class TestProcessFileImage:
 
         fake_result = dict(_FAKE_PAGE_RESULT)
 
-        pool_mock = MagicMock()
-        pool_mock.__enter__ = lambda s: s
-        pool_mock.__exit__ = MagicMock(return_value=False)
-        pool_mock.imap.return_value = iter([fake_result])
-
         with _multi_patch(
             {
-                "loctran.extract.multiprocessing.Pool": MagicMock(
-                    return_value=pool_mock
-                ),
+                "loctran.extract.process_page": MagicMock(return_value=fake_result),
                 "loctran.extract.detect_langs": MagicMock(
                     return_value=[MagicMock(lang="en")]
                 ),
@@ -249,8 +230,12 @@ def _multi_patch(mapping: dict):
     from contextlib import ExitStack
 
     stack = ExitStack()
-    for target, mock_obj in mapping.items():
-        stack.enter_context(patch(target, mock_obj))
+    try:
+        for target, mock_obj in mapping.items():
+            stack.enter_context(patch(target, mock_obj))
+    except Exception:
+        stack.close()
+        raise
     return stack
 
 
@@ -287,42 +272,84 @@ class TestRasterizePdf:
 
 
 class TestForceOcrSkipsDigitalPath:
-    def test_force_ocr_does_not_call_pdfplumber(self, tmp_path):
-        """When force_ocr=True, process_file must not call pdfplumber.open."""
+    def test_force_ocr_does_not_probe_digital_text(self, tmp_path):
+        """When force_ocr=True, process_file must skip digital probing and extraction."""
         src = _make_fake_pdf(tmp_path)
         out = tmp_path / "outputs"
         img = tmp_path / "slide_1.jpg"
         img.write_bytes(b"\xff\xd8\xff")
 
-        pool_mock = MagicMock()
-        pool_mock.__enter__ = lambda s: s
-        pool_mock.__exit__ = MagicMock(return_value=False)
         fake_result = dict(_FAKE_PAGE_RESULT)
         fake_result["image_path"] = str(img)
-        pool_mock.imap.return_value = iter([fake_result])
-
-        pdfplumber_mock = MagicMock()
+        probe_mock = MagicMock()
 
         with _multi_patch(
             {
+                "loctran.extract._probe_pdf_digital_pages": probe_mock,
                 "loctran.extract.rasterize_pdf": MagicMock(return_value=[str(img)]),
-                "loctran.extract.multiprocessing.Pool": MagicMock(
-                    return_value=pool_mock
-                ),
+                "loctran.extract.process_page": MagicMock(return_value=fake_result),
                 "loctran.extract.detect_langs": MagicMock(
                     return_value=[MagicMock(lang="en")]
                 ),
                 "loctran.extract._configure_tesseract_path": MagicMock(),
-                "loctran.extract._get_pdfplumber": pdfplumber_mock,
             }
         ):
             import loctran.extract as ext
 
             ext.process_file(src, out, force_ocr=True)
 
-        # pdfplumber.open must never have been called
-        if pdfplumber_mock.called:
-            pdfplumber_mock.return_value.open.assert_not_called()
+        probe_mock.assert_not_called()
+
+    def test_adaptive_dpi_probes_scale_2_for_digital_and_scale_4_for_scan(
+        self, tmp_path
+    ):
+        """_probe_pdf_digital_pages selects scale=2 for dense digital pages and scale=4 for scans."""
+        import loctran.extract as ext
+
+        # Page 0: dense digital text (>50 chars, >=2% area coverage on 200x100 page)
+        digital_text = "Hello world digital extraction test line one and two! " * 2
+        p0_tp = MagicMock()
+        p0_tp.get_text_range.return_value = digital_text
+        p0_tp.count_chars.return_value = len(digital_text)
+        p0_tp.get_charbox.side_effect = lambda idx, **kw: (
+            float((idx % 30) * 6),
+            70.0,
+            float((idx % 30) * 6 + 5),
+            82.0,
+        )
+        p0_tp.get_font_size.return_value = 12.0
+        p0 = MagicMock()
+        p0.get_size.return_value = (200.0, 100.0)
+        p0.get_textpage.return_value = p0_tp
+
+        # Page 1: scanned page with no text layer
+        p1_tp = MagicMock()
+        p1_tp.get_text_range.return_value = ""
+        p1_tp.count_chars.return_value = 0
+        p1 = MagicMock()
+        p1.get_size.return_value = (200.0, 100.0)
+        p1.get_textpage.return_value = p1_tp
+
+        for p in (p0, p1):
+            bm = MagicMock()
+            bm.to_pil.return_value = MagicMock()
+            p.render.return_value = bm
+
+        fake_doc = MagicMock()
+        fake_doc.__len__ = MagicMock(return_value=2)
+        fake_doc.__getitem__ = MagicMock(side_effect=lambda i: [p0, p1][i])
+
+        with patch.object(
+            ext, "_get_pdfium", return_value=MagicMock(PdfDocument=lambda _: fake_doc)
+        ):
+            scales, pre = ext._probe_pdf_digital_pages("dummy.pdf")
+            assert scales == [2, 4]
+            assert len(pre[0][3]) > 5
+            assert pre[1][3] == []
+            ext.rasterize_pdf("dummy.pdf", tmp_path, scales=scales)
+
+        p0.render.assert_called_once_with(scale=2)
+        p1.render.assert_called_once_with(scale=4)
 
 
 class TestColumnGapSplitsSegments:
@@ -679,42 +706,28 @@ class TestHybridAndProcessPageCoverage:
         image_path = tmp_path / "page.jpg"
         Image.new("RGB", (200, 100), "white").save(image_path)
 
-        words = [
-            {
-                "text": "Hello",
-                "x0": 10,
-                "x1": 40,
-                "top": 10,
-                "bottom": 22,
-                "height": 12,
-            },
-            {
-                "text": "world",
-                "x0": 45,
-                "x1": 80,
-                "top": 10,
-                "bottom": 22,
-                "height": 12,
-            },
-        ]
+        text = "Hello world native pdfium digital extraction works cleanly here!"
+        fake_tp = MagicMock()
+        fake_tp.get_text_range.return_value = text
+        fake_tp.count_chars.return_value = len(text)
+        fake_tp.get_charbox.side_effect = lambda idx, **kw: (
+            float((idx % 32) * 3),
+            28.0,
+            float((idx % 32) * 3 + 2.6),
+            40.0,
+        )
+        fake_tp.get_font_size.return_value = 12.0
 
         fake_page = MagicMock()
-        fake_page.extract_text.return_value = "x" * 70
-        fake_page.extract_words.return_value = words
-        fake_page.width = 100
-        fake_page.height = 50
+        fake_page.get_size.return_value = (100.0, 50.0)
+        fake_page.get_textpage.return_value = fake_tp
 
-        fake_pdf = MagicMock()
-        fake_pdf.pages = [fake_page]
-        fake_ctx = MagicMock()
-        fake_ctx.__enter__ = MagicMock(return_value=fake_pdf)
-        fake_ctx.__exit__ = MagicMock(return_value=False)
-
-        fake_pdfplumber = MagicMock()
-        fake_pdfplumber.open.return_value = fake_ctx
+        fake_doc = MagicMock()
+        fake_doc.__getitem__ = MagicMock(return_value=fake_page)
+        fake_pdfium = MagicMock(PdfDocument=MagicMock(return_value=fake_doc))
 
         with (
-            patch("loctran.extract._get_pdfplumber", return_value=fake_pdfplumber),
+            patch("loctran.extract._get_pdfium", return_value=fake_pdfium),
             patch("loctran.extract._get_pillow_image", return_value=Image),
         ):
             result = ext.process_page(
@@ -723,6 +736,7 @@ class TestHybridAndProcessPageCoverage:
 
         assert result["segments"]
         assert result["segments"][0]["method"] == "Digital"
+        assert result["segments"][0]["font_px"] == pytest.approx(24.0)
 
 
 class TestDependencyChecks:
@@ -882,3 +896,84 @@ class TestProcessFileTxtDuplicate:
             result = ext.process_file(txt, out_dir)
         assert result is not None
         assert (result / "input_data.json").exists()
+
+
+class TestProcessFileGuardsAndCancellation:
+    def test_directory_input_guard_returns_none(self, tmp_path):
+        import loctran.extract as ext
+
+        dir_input = tmp_path / "some_folder"
+        dir_input.mkdir()
+        out_dir = tmp_path / "outputs"
+        assert ext.process_file(dir_input, out_dir) is None
+        assert ext.process_file(tmp_path / "nonexistent.pdf", out_dir) is None
+
+    def test_cancel_before_start_returns_none(self, tmp_path):
+        import loctran.extract as ext
+
+        src = _make_fake_pdf(tmp_path)
+        out_dir = tmp_path / "outputs"
+        with patch("loctran.extract.rasterize_pdf") as mock_raster:
+            result = ext.process_file(src, out_dir, cancel_check=lambda: True)
+        assert result is None
+        mock_raster.assert_not_called()
+
+    def test_cancel_mid_run_with_progress_terminates_pool(self, tmp_path):
+        import loctran.extract as ext
+
+        src = _make_fake_pdf(tmp_path)
+        out_dir = tmp_path / "outputs"
+        img1 = tmp_path / "slide_1.jpg"
+        img2 = tmp_path / "slide_2.jpg"
+        img1.write_bytes(b"\xff\xd8\xff")
+        img2.write_bytes(b"\xff\xd8\xff")
+
+        # First check (before start) -> False; second check (inside ThreadPoolExecutor loop) -> True
+        checks = iter([False, True])
+
+        with (
+            patch("loctran.extract._probe_pdf_digital_pages", return_value=(None, {})),
+            patch(
+                "loctran.extract.rasterize_pdf",
+                return_value=[str(img1), str(img2)],
+            ),
+            patch(
+                "loctran.extract.process_page",
+                return_value=dict(_FAKE_PAGE_RESULT),
+            ),
+        ):
+            result = ext.process_file(
+                src,
+                out_dir,
+                progress_callback=lambda m, p: None,
+                cancel_check=lambda: next(checks, True),
+            )
+
+        assert result is None
+        assert not (out_dir / "sample" / "input_data.json").exists()
+
+    def test_cancel_mid_run_without_progress_terminates_pool(self, tmp_path):
+        import loctran.extract as ext
+
+        src = _make_fake_pdf(tmp_path)
+        out_dir = tmp_path / "outputs"
+        img1 = tmp_path / "slide_1.jpg"
+        img1.write_bytes(b"\xff\xd8\xff")
+
+        checks = iter([False, True])
+
+        with (
+            patch("loctran.extract._probe_pdf_digital_pages", return_value=(None, {})),
+            patch("loctran.extract.rasterize_pdf", return_value=[str(img1)]),
+            patch(
+                "loctran.extract.process_page",
+                return_value=dict(_FAKE_PAGE_RESULT),
+            ),
+        ):
+            result = ext.process_file(
+                src,
+                out_dir,
+                cancel_check=lambda: next(checks, True),
+            )
+
+        assert result is None

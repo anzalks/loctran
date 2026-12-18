@@ -1,8 +1,6 @@
-# Copyright 2026 Anzal KS
-#
-# Licensed under the Apache License, Version 2.0 (the "License"); you may not
-# use this file except in compliance with the License.  You may obtain a copy
-# of the License at  http://www.apache.org/licenses/LICENSE-2.0
+# Loctran — Private AI PDF Translator
+# Copyright (C) 2026 Anzal K Shahul
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Fast integration tests for the FastAPI server using TestClient."""
 
@@ -107,35 +105,48 @@ class TestProcess:
 
     def test_warns_but_accepts_non_translate_model(self, client, tmp_path):
         """F4.11: unknown model keyword now warns instead of returning 400."""
-        saved = tmp_path / "doc.pdf"
+        from loctran.server import server as srv
+
+        srv.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        saved = srv.UPLOAD_DIR / "doc.pdf"
         saved.write_bytes(b"%PDF-1.4")
-        resp = client.post(
-            "/process",
-            params={
-                "filename": "doc.pdf",
-                "saved_path": str(saved),
-                "lang": "French",
-                "model": "badmodel:latest",
-                "vision_model": "llava:latest",
-            },
-        )
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        with patch("loctran.server.server.run_pipeline"):
+            resp = client.post(
+                "/process",
+                params={
+                    "filename": "doc.pdf",
+                    "saved_path": str(saved),
+                    "lang": "French",
+                    "model": "badmodel:latest",
+                    "vision_model": "llava:latest",
+                    "output_path": str(out_dir),
+                },
+            )
         assert resp.status_code == 200
         assert "job_id" in resp.json()
 
     def test_queues_valid_job(self, client, tmp_path):
-        saved = tmp_path / "doc.pdf"
+        from loctran.server import server as srv
+
+        srv.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        saved = srv.UPLOAD_DIR / "doc.pdf"
         saved.write_bytes(b"%PDF-1.4")
-        resp = client.post(
-            "/process",
-            params={
-                "filename": "doc.pdf",
-                "saved_path": str(saved),
-                "lang": "French",
-                "model": "qwen2.5:7b",
-                "vision_model": "llava:latest",
-                "output_path": str(tmp_path),
-            },
-        )
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        with patch("loctran.server.server.run_pipeline"):
+            resp = client.post(
+                "/process",
+                params={
+                    "filename": "doc.pdf",
+                    "saved_path": str(saved),
+                    "lang": "French",
+                    "model": "qwen2.5:7b",
+                    "vision_model": "llava:latest",
+                    "output_path": str(out_dir),
+                },
+            )
         assert resp.status_code == 200
         assert "job_id" in resp.json()
 
@@ -154,18 +165,24 @@ class TestConvert:
         assert resp.status_code == 400
 
     def test_queues_valid_conversion(self, client, tmp_path):
-        saved = tmp_path / "doc.pdf"
+        from loctran.server import server as srv
+
+        srv.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        saved = srv.UPLOAD_DIR / "doc.pdf"
         saved.write_bytes(b"%PDF-1.4")
-        resp = client.post(
-            "/convert",
-            params={
-                "filename": "doc.pdf",
-                "saved_path": str(saved),
-                "target_size": "1MB",
-                "output_format": "pdf",
-                "output_path": str(tmp_path),
-            },
-        )
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        with patch("loctran.server.server.run_conversion"):
+            resp = client.post(
+                "/convert",
+                params={
+                    "filename": "doc.pdf",
+                    "saved_path": str(saved),
+                    "target_size": "1MB",
+                    "output_format": "pdf",
+                    "output_path": str(out_dir),
+                },
+            )
         assert resp.status_code == 200
         assert "job_id" in resp.json()
 
@@ -359,12 +376,16 @@ class TestCleanupOldJobs:
     def test_start_ollama_if_needed_starts_process(self):
         from loctran.server import server as srv
 
-        with patch(
-            "loctran.server.server.check_ollama_connection", side_effect=Exception("no")
+        with (
+            patch(
+                "loctran.server.server.check_ollama_connection",
+                side_effect=Exception("no"),
+            ),
+            patch("loctran.server.server.time.sleep"),
+            patch("loctran.server.server.subprocess.Popen") as mock_popen,
         ):
-            with patch("loctran.server.server.subprocess.Popen") as mock_popen:
-                mock_popen.return_value.pid = 12345
-                srv._start_ollama_if_needed()
+            mock_popen.return_value.pid = 12345
+            srv._start_ollama_if_needed()
         assert srv.ollama_was_preexisting is False
         mock_popen.assert_called_once()
 
@@ -518,11 +539,9 @@ class TestDesktopHeartbeatShutdown:
                 patch.object(srv, "DIALOG_OPEN", False),
             ):
                 asyncio.run(srv.websocket_heartbeat(ws))
-
-            assert len(scheduled) == 1
-
-            # Execute the captured delayed shutdown coroutine.
-            asyncio.run(scheduled[0].coro)
+                assert len(scheduled) == 1
+                # Execute the captured delayed shutdown coroutine while desktop mode is enabled.
+                asyncio.run(scheduled[0].coro)
 
             assert srv.SHUTDOWN_EVENT.is_set() is True
             assert mock_server.should_exit is True
@@ -1286,3 +1305,868 @@ class TestStartOllamaEdgeCases:
             finally:
                 if old_host is not None:
                     os.environ["OLLAMA_HOST"] = old_host
+
+    def test_ollama_reachable_without_model_sets_preexisting(self, monkeypatch):
+        """When check_ollama_connection returns False (model missing) but server is up, mark preexisting."""
+        from loctran.server import server as srv
+
+        monkeypatch.delenv("OLLAMA_HOST", raising=False)
+        orig = srv.ollama_was_preexisting
+        srv.ollama_was_preexisting = False
+        try:
+            with (
+                patch(
+                    "loctran.server.server.check_ollama_connection",
+                    return_value=False,
+                ),
+                patch(
+                    "loctran.server.server.is_ollama_reachable",
+                    return_value=True,
+                ),
+                patch("loctran.server.server.subprocess.Popen") as mock_popen,
+            ):
+                srv._start_ollama_if_needed()
+            assert srv.ollama_was_preexisting is True
+            mock_popen.assert_not_called()
+        finally:
+            srv.ollama_was_preexisting = orig
+
+
+class TestSecurityContracts:
+    def test_process_and_convert_reject_saved_path_outside_upload_dir(
+        self, client, tmp_path
+    ):
+        external = tmp_path / "secret.pdf"
+        external.write_bytes(b"%PDF-1.4-secret")
+
+        resp_proc = client.post(
+            "/process",
+            params={
+                "filename": "secret.pdf",
+                "saved_path": str(external),
+                "lang": "French",
+                "model": "qwen2.5:7b",
+                "vision_model": "glm-ocr:latest",
+            },
+        )
+        assert resp_proc.status_code == 403
+        assert external.exists()
+
+        resp_conv = client.post(
+            "/convert",
+            params={
+                "filename": "secret.pdf",
+                "saved_path": str(external),
+                "target_size": "1MB",
+                "output_format": "pdf",
+            },
+        )
+        assert resp_conv.status_code == 403
+        assert external.exists()
+
+    def test_run_pipeline_and_conversion_never_delete_external_files(self, tmp_path):
+        from loctran.server import server as srv
+
+        external_pipe = tmp_path / "keep_me_pipe.pdf"
+        external_pipe.write_bytes(b"%PDF-1.4")
+        out_dir = tmp_path / "out_dir"
+        out_dir.mkdir()
+
+        srv.jobs["ext-pipe"] = {
+            "id": "ext-pipe",
+            "status": "queued",
+            "progress": 0,
+            "message": "",
+            "result_url": None,
+            "result_path": None,
+            "created_at": time.time(),
+        }
+        try:
+            with (
+                patch("loctran.server.server.process_file", return_value=out_dir),
+                patch("loctran.server.server.process_folder"),
+            ):
+                srv.run_pipeline(
+                    "ext-pipe",
+                    external_pipe,
+                    "French",
+                    "qwen2.5:7b",
+                    "keep_me_pipe.pdf",
+                    out_dir,
+                )
+            assert external_pipe.exists()
+        finally:
+            srv.jobs.pop("ext-pipe", None)
+
+        external_conv = tmp_path / "keep_me_conv.pdf"
+        external_conv.write_bytes(b"%PDF-1.4")
+        srv.jobs["ext-conv"] = {
+            "id": "ext-conv",
+            "status": "queued",
+            "progress": 0,
+            "message": "",
+            "result_url": None,
+            "result_path": None,
+            "created_at": time.time(),
+        }
+        try:
+            with patch(
+                "loctran.server.server.compress_file",
+                return_value={
+                    "original_size": 100,
+                    "compressed_size": 80,
+                    "output_path": str(out_dir / "keep_me_conv_compressed.pdf"),
+                },
+            ):
+                srv.run_conversion(
+                    "ext-conv",
+                    external_conv,
+                    "keep_me_conv.pdf",
+                    "1MB",
+                    out_dir,
+                )
+            assert external_conv.exists()
+        finally:
+            srv.jobs.pop("ext-conv", None)
+
+    def test_csrf_origin_and_sec_fetch_site_protection(self, client):
+        pdf_bytes = b"%PDF-1.4\n" + b"0" * 64
+
+        # Cross-origin Origin header rejected on state-changing POST & /choose_folder
+        resp_evil_post = client.post(
+            "/upload",
+            files={"file": ("a.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+            headers={"Origin": "https://evil.example"},
+        )
+        assert resp_evil_post.status_code == 403
+
+        resp_evil_dialog = client.get(
+            "/choose_folder",
+            headers={"Origin": "https://evil.example"},
+        )
+        assert resp_evil_dialog.status_code == 403
+
+        # Sec-Fetch-Site: cross-site rejected on POST & /choose_folder
+        resp_cross_post = client.post(
+            "/upload",
+            files={"file": ("a.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        assert resp_cross_post.status_code == 403
+
+        resp_cross_dialog = client.get(
+            "/choose_folder",
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        assert resp_cross_dialog.status_code == 403
+
+        # Loopback and same-origin requests succeed
+        for allowed_origin in (
+            "http://testserver",
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+        ):
+            resp_ok = client.post(
+                "/upload",
+                files={"file": ("ok.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+                headers={"Origin": allowed_origin, "Sec-Fetch-Site": "same-origin"},
+            )
+            assert resp_ok.status_code == 200
+
+    def test_convert_jobs_isolated_from_view_and_root_output_path_rejected(
+        self, client, tmp_path
+    ):
+        from loctran.server import server as srv
+
+        secret_file = tmp_path / "secret.txt"
+        secret_file.write_text("private", encoding="utf-8")
+        conv_out = tmp_path / "doc_compressed.pdf"
+        conv_out.write_bytes(b"%PDF-1.4")
+
+        job_id = "conv-isolation-job"
+        srv.jobs[job_id] = {
+            "id": job_id,
+            "job_type": "convert",
+            "status": "completed",
+            "result_path": str(tmp_path),
+            "created_at": time.time(),
+        }
+        try:
+            resp = client.get(f"/view/{job_id}/secret.txt")
+            assert resp.status_code == 403
+        finally:
+            srv.jobs.pop(job_id, None)
+
+        # Even without job_type="convert", a file result_path is rejected by /view/
+        file_job_id = "file-result-job"
+        srv.jobs[file_job_id] = {
+            "id": file_job_id,
+            "status": "completed",
+            "result_path": str(conv_out),
+            "created_at": time.time(),
+        }
+        try:
+            resp_file = client.get(f"/view/{file_job_id}/secret.txt")
+            assert resp_file.status_code == 403
+        finally:
+            srv.jobs.pop(file_job_id, None)
+
+        # Root output_path="/" rejected with 400 on /process and /convert
+        srv.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        uploaded = srv.UPLOAD_DIR / "root_test.pdf"
+        uploaded.write_bytes(b"%PDF-1.4")
+
+        resp_proc_root = client.post(
+            "/process",
+            params={
+                "filename": "root_test.pdf",
+                "saved_path": str(uploaded),
+                "lang": "French",
+                "model": "qwen2.5:7b",
+                "vision_model": "glm-ocr:latest",
+                "output_path": "/",
+            },
+        )
+        assert resp_proc_root.status_code == 400
+
+        resp_conv_root = client.post(
+            "/convert",
+            params={
+                "filename": "root_test.pdf",
+                "saved_path": str(uploaded),
+                "target_size": "1MB",
+                "output_format": "pdf",
+                "output_path": "/",
+            },
+        )
+        assert resp_conv_root.status_code == 400
+
+    def test_security_headers_and_csp(self, client, tmp_path):
+        from loctran.server import server as srv
+
+        resp_root = client.get("/")
+        assert resp_root.status_code == 200
+        assert resp_root.headers["X-Content-Type-Options"] == "nosniff"
+        assert resp_root.headers["X-Frame-Options"] == "SAMEORIGIN"
+        assert resp_root.headers["Referrer-Policy"] == "no-referrer"
+        csp_root = resp_root.headers["Content-Security-Policy"]
+        assert "script-src 'self';" in csp_root
+        assert "script-src 'self' 'unsafe-inline'" not in csp_root
+
+        html_out = tmp_path / "translated.html"
+        html_out.write_text("<html><body>ok</body></html>", encoding="utf-8")
+        job_id = "csp-view-job"
+        srv.jobs[job_id] = {
+            "id": job_id,
+            "job_type": "translate",
+            "status": "completed",
+            "result_path": str(tmp_path),
+            "created_at": time.time(),
+        }
+        try:
+            resp_view = client.get(f"/view/{job_id}/translated.html")
+            assert resp_view.status_code == 200
+            assert resp_view.headers["X-Content-Type-Options"] == "nosniff"
+            assert resp_view.headers["X-Frame-Options"] == "SAMEORIGIN"
+            assert resp_view.headers["Referrer-Policy"] == "no-referrer"
+            csp_view = resp_view.headers["Content-Security-Policy"]
+            assert "script-src 'self' 'unsafe-inline';" in csp_view
+        finally:
+            srv.jobs.pop(job_id, None)
+
+
+class TestBackendRegressions:
+    def test_multipage_pdf_to_jpg_conversion_serves_zip(self, client, tmp_path):
+        import zipfile
+        from PIL import Image as PILImage
+
+        from loctran.server import server as srv
+
+        srv.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        uploaded = srv.UPLOAD_DIR / "multipage.pdf"
+        uploaded.write_bytes(b"%PDF-1.4\n" + b"0" * 256)
+        out_dir = tmp_path / "conv_out"
+        out_dir.mkdir()
+
+        tiny = PILImage.new("RGB", (8, 8), color=(120, 180, 240))
+        fake_page = MagicMock()
+        fake_bitmap = MagicMock()
+        fake_bitmap.to_pil.return_value = tiny
+        fake_page.render.return_value = fake_bitmap
+        fake_doc = MagicMock()
+        fake_doc.__len__ = MagicMock(return_value=3)
+        fake_doc.__getitem__ = MagicMock(return_value=fake_page)
+
+        job_id = "multipage-zip-job"
+        srv.jobs[job_id] = {
+            "id": job_id,
+            "job_type": "convert",
+            "status": "queued",
+            "progress": 0,
+            "message": "",
+            "result_url": None,
+            "result_path": None,
+            "created_at": time.time(),
+        }
+        try:
+            with patch(
+                "loctran.server.compress.pdfium.PdfDocument", return_value=fake_doc
+            ):
+                srv.run_conversion(
+                    job_id,
+                    uploaded,
+                    "deck.pdf",
+                    "1MB",
+                    out_dir,
+                    output_format="jpg",
+                )
+
+            job = srv.jobs[job_id]
+            assert job["status"] == "completed"
+            expected_zip_name = "deck_compressed_pages.zip"
+            assert job["result_url"] == f"/view_file/{job_id}/{expected_zip_name}"
+            zip_file = out_dir / expected_zip_name
+            assert zip_file.exists()
+            with zipfile.ZipFile(zip_file, "r") as zf:
+                assert len(zf.namelist()) == 3
+
+            resp = client.get(job["result_url"])
+            assert resp.status_code == 200
+            assert len(resp.content) > 0
+        finally:
+            srv.jobs.pop(job_id, None)
+
+    def test_mid_pipeline_cancel_during_process_folder_preserves_cancelled(
+        self, tmp_path
+    ):
+        from loctran.server import server as srv
+
+        srv.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        uploaded = srv.UPLOAD_DIR / "cancel_during_trans.pdf"
+        uploaded.write_bytes(b"%PDF-1.4")
+        doc_dir = tmp_path / "extracted_doc"
+        doc_dir.mkdir()
+
+        job_id = "cancel-during-translate"
+        srv.jobs[job_id] = {
+            "id": job_id,
+            "job_type": "translate",
+            "status": "queued",
+            "progress": 0,
+            "message": "",
+            "result_url": None,
+            "result_path": None,
+            "created_at": time.time(),
+        }
+
+        def cancel_mid_translation(*args, progress_callback=None, cancel_check=None):
+            srv._cancel_requested.add(job_id)
+            if progress_callback:
+                progress_callback("Translating slide 1...", 50)
+            if cancel_check:
+                assert cancel_check() is True
+
+        try:
+            with (
+                patch("loctran.server.server.process_file", return_value=doc_dir),
+                patch(
+                    "loctran.server.server.process_folder",
+                    side_effect=cancel_mid_translation,
+                ),
+            ):
+                srv.run_pipeline(
+                    job_id,
+                    uploaded,
+                    "French",
+                    "translategemma:4b",
+                    "cancel_during_trans.pdf",
+                    tmp_path,
+                )
+
+            assert srv.jobs[job_id]["status"] == "cancelled"
+            assert srv.jobs[job_id]["result_url"] is None
+        finally:
+            srv.jobs.pop(job_id, None)
+            srv._cancel_requested.discard(job_id)
+
+    def test_static_ui_hygiene_and_app_js(self, client):
+        from html.parser import HTMLParser
+
+        from loctran.extract import _iso_to_tesseract_lang
+        from loctran.server import server as srv
+
+        static_dir = Path(srv.__file__).parent / "static"
+        html_text = (static_dir / "index.html").read_text(encoding="utf-8")
+        app_js_text = (static_dir / "app.js").read_text(encoding="utf-8")
+
+        void_tags = {
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr",
+        }
+
+        class _HygieneParser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.stack: list[tuple[str, str | None]] = []
+                self.in_script = False
+                self.current_script_src: str | None = None
+                self.inline_script_chunks: list[str] = []
+                self.scripts_without_src = 0
+                self.inline_handlers: list[tuple[str, str]] = []
+                self.in_source_lang = False
+                self.source_lang_values: list[str] = []
+                self.found_error_panel = False
+                self.found_upload_section = False
+                self.error_panel_ancestors: list[str] = []
+
+            def handle_starttag(
+                self, tag: str, attrs: list[tuple[str, str | None]]
+            ) -> None:
+                attr_map = dict(attrs)
+                el_id = attr_map.get("id")
+
+                for attr_name, _ in attrs:
+                    if attr_name.lower().startswith("on"):
+                        self.inline_handlers.append((tag, attr_name))
+
+                if el_id == "upload-section":
+                    self.found_upload_section = True
+                if el_id == "error-panel":
+                    self.found_error_panel = True
+                    self.error_panel_ancestors = [
+                        aid for _, aid in self.stack if aid is not None
+                    ]
+
+                if tag == "script":
+                    self.in_script = True
+                    self.current_script_src = attr_map.get("src")
+                    if not self.current_script_src:
+                        self.scripts_without_src += 1
+
+                if tag == "select" and el_id == "source-lang-select":
+                    self.in_source_lang = True
+                elif tag == "option" and self.in_source_lang:
+                    val = attr_map.get("value")
+                    if val is not None:
+                        self.source_lang_values.append(val)
+
+                if tag not in void_tags:
+                    self.stack.append((tag, el_id))
+
+            def handle_endtag(self, tag: str) -> None:
+                if tag == "script":
+                    self.in_script = False
+                    self.current_script_src = None
+                if tag == "select" and self.in_source_lang:
+                    self.in_source_lang = False
+                for idx in range(len(self.stack) - 1, -1, -1):
+                    if self.stack[idx][0] == tag:
+                        del self.stack[idx:]
+                        break
+
+            def handle_data(self, data: str) -> None:
+                if self.in_script and data.strip():
+                    self.inline_script_chunks.append(data.strip())
+
+        parser = _HygieneParser()
+        parser.feed(html_text)
+
+        assert parser.scripts_without_src == 0
+        assert parser.inline_script_chunks == []
+        assert parser.inline_handlers == []
+        assert parser.found_error_panel is True
+        assert parser.found_upload_section is True
+        assert "upload-section" not in parser.error_panel_ancestors
+
+        assert "auto" in parser.source_lang_values
+        assert "fr" in parser.source_lang_values
+        assert "ja" in parser.source_lang_values
+        assert "French" not in parser.source_lang_values
+        assert "Japanese" not in parser.source_lang_values
+        for code in parser.source_lang_values:
+            if code != "auto":
+                assert _iso_to_tesseract_lang(code) is not None, (
+                    f"Unmapped source-lang option: {code}"
+                )
+
+        assert "innerHTML" not in app_js_text
+
+        resp_js = client.get("/app.js")
+        assert resp_js.status_code == 200
+        assert "setupWebSocket" in resp_js.text
+
+    def test_macos_appearance_control_muted_palette_and_zero_emojis(self, client):
+        import re
+        from html.parser import HTMLParser
+
+        from loctran.server import server as srv
+
+        static_dir = Path(srv.__file__).parent / "static"
+        html_text = (static_dir / "index.html").read_text(encoding="utf-8")
+        css_text = (static_dir / "style.css").read_text(encoding="utf-8")
+        app_js_text = (static_dir / "app.js").read_text(encoding="utf-8")
+        manifest_text = (static_dir / "manifest.json").read_text(encoding="utf-8")
+
+        class _AppearanceParser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.html_theme_pref: str | None = None
+                self.in_appearance = False
+                self.appearance_depth = 0
+                self.appearance_role: str | None = None
+                self.has_appearance_thumb = False
+                self.radios: list[tuple[str | None, str | None]] = []
+                self.has_pipeline_stages = False
+                self.has_engine_led = False
+
+            def handle_starttag(
+                self, tag: str, attrs: list[tuple[str, str | None]]
+            ) -> None:
+                amap = dict(attrs)
+                if tag == "html":
+                    self.html_theme_pref = amap.get("data-theme-pref")
+                if amap.get("id") == "appearance-control":
+                    self.in_appearance = True
+                    self.appearance_depth = 1
+                    self.appearance_role = amap.get("role")
+                elif self.in_appearance:
+                    if tag not in {"area", "br", "hr", "img", "input", "link", "meta"}:
+                        self.appearance_depth += 1
+                    classes = (amap.get("class") or "").split()
+                    if "segmented-thumb" in classes:
+                        self.has_appearance_thumb = True
+                    if amap.get("role") == "radio":
+                        self.radios.append(
+                            (amap.get("data-theme-opt"), amap.get("aria-checked"))
+                        )
+                if amap.get("id") == "pipeline-stages":
+                    self.has_pipeline_stages = True
+                if amap.get("id") == "engine-led":
+                    self.has_engine_led = True
+
+            def handle_endtag(self, tag: str) -> None:
+                if self.in_appearance and tag not in {
+                    "area",
+                    "br",
+                    "hr",
+                    "img",
+                    "input",
+                    "link",
+                    "meta",
+                }:
+                    self.appearance_depth -= 1
+                    if self.appearance_depth <= 0:
+                        self.in_appearance = False
+
+        ap = _AppearanceParser()
+        ap.feed(html_text)
+
+        # 1. 3-way Light | Dark | System appearance segmented control
+        assert ap.html_theme_pref == "system"
+        assert ap.appearance_role == "radiogroup"
+        assert ap.has_appearance_thumb is True
+        assert ap.radios == [
+            ("light", "false"),
+            ("dark", "false"),
+            ("system", "true"),
+        ]
+        assert ap.has_pipeline_stages is True
+        assert ap.has_engine_led is True
+
+        # JS appearance persistence, OS sync, and WAI-ARIA keyboard navigation
+        assert "loctran-theme" in app_js_text
+        assert "prefers-color-scheme: dark" in app_js_text
+        assert "ArrowRight" in app_js_text and "ArrowLeft" in app_js_text
+        assert "createElementNS" in app_js_text
+        assert "outerHTML" not in app_js_text
+        assert "insertAdjacentHTML" not in app_js_text
+
+        # CSS color-scheme, 0.5px Retina hairlines, and reduced-motion support
+        assert "color-scheme: light" in css_text
+        assert "color-scheme: dark" in css_text
+        assert "--hairline: 0.5px" in css_text
+        assert "prefers-reduced-motion" in css_text
+        assert "https://" not in css_text and "http://" not in css_text
+
+        # 2. Unified logo-purple palette (#27): zero sharp Apple, indigo/navy, or
+        # superseded slate-blue / blue-gray hexes from #17
+        combined_lower = (
+            html_text + "\n" + css_text + "\n" + app_js_text + "\n" + manifest_text
+        ).lower()
+        banned_hexes = (
+            "#007aff",
+            "#0a84ff",
+            "#30d158",
+            "#ff9f0a",
+            "#ff453a",
+            "#34c759",
+            "#ff9500",
+            "#ff3b30",
+            "#4338ca",
+            "#4f46e5",
+            "#0b0f19",
+            "#44566c",
+            "#38485b",
+            "#637a94",
+            "#7289a3",
+            "#f4f5f6",
+            "#111315",
+            "#17191c",
+        )
+        for bad_hex in banned_hexes:
+            assert bad_hex not in combined_lower, f"Found saturated/stale hex {bad_hex}"
+
+        css_lower = css_text.lower()
+        for unified_hex in ("#f5f3f7", "#121016", "#18151e", "#6b5a8e", "#9e8ec2"):
+            assert unified_hex in css_lower, (
+                f"Missing unified palette hex {unified_hex}"
+            )
+        assert re.search(r"--accent:\s*#6b5a8e", css_lower)
+        assert re.search(r"--accent:\s*#9e8ec2", css_lower)
+        assert re.search(r"--bg:\s*#f5f3f7", css_lower)
+        assert re.search(r"--bg:\s*#121016", css_lower)
+
+        # WCAG AA --danger-fg on .error-btn-primary & green/grey live LED tokens (#32/#36)
+        assert re.search(r"--danger-fg:\s*#faf8fc", css_lower)
+        assert len(re.findall(r"--danger-fg:\s*#14111a", css_lower)) >= 2
+        assert "var(--danger-fg)" in css_lower
+        for led_hex in ("#2ea043", "#3fb950", "#8e8e93", "#7c7c80"):
+            assert led_hex in css_lower, f"Missing live/idle LED hex {led_hex}"
+
+        # theme-color meta + manifest synced to the unified palette
+        assert 'content="#F5F3F7"' in html_text
+        assert "#18151E" in app_js_text and "#F5F3F7" in app_js_text
+        manifest = json.loads(manifest_text)
+        assert manifest["background_color"].upper() == "#F5F3F7"
+        assert manifest["theme_color"].upper() == "#6B5A8E"
+
+        # 3. Zero emojis (numeric entities or Unicode emoji codepoints) across HTML, CSS, JS
+        ui_bundle = html_text + "\n" + css_text + "\n" + app_js_text
+        for entity in ("&#9989;", "&#10060;", "&#9888;", "&#9898;", "&#9675;"):
+            assert entity not in ui_bundle
+        assert not re.search(r"&#x1f[0-9a-f]+;", ui_bundle, re.IGNORECASE)
+        emoji_re = re.compile(
+            "[\U0001f300-\U0001faff\u2705\u274c\u26a0\u26aa\u2b50\u2728]"
+        )
+        assert emoji_re.search(ui_bundle) is None
+
+        # Static assets served cleanly
+        assert client.get("/style.css").status_code == 200
+        assert client.get("/manifest.json").status_code == 200
+
+    def test_vector_logo_brand_assets_and_ui_tokens(self, client):
+        import xml.etree.ElementTree as ET
+        from PIL import Image
+
+        from loctran.server import server as srv
+
+        static_dir = Path(srv.__file__).parent / "static"
+        logo_svg_path = static_dir / "logo.svg"
+        logo_mark_path = static_dir / "logo-mark.svg"
+        logo_png_path = static_dir / "logo.png"
+
+        assert logo_svg_path.is_file()
+        assert logo_mark_path.is_file()
+        assert logo_png_path.is_file()
+
+        svg_ns = "{http://www.w3.org/2000/svg}"
+        banned_svg_tags = {
+            f"{svg_ns}text",
+            f"{svg_ns}image",
+            f"{svg_ns}filter",
+            f"{svg_ns}linearGradient",
+            f"{svg_ns}radialGradient",
+        }
+
+        for svg_path, expect_wordmark in (
+            (logo_svg_path, True),
+            (logo_mark_path, False),
+        ):
+            svg_text = svg_path.read_text(encoding="utf-8")
+            assert "--logo-ink: #3F3552" in svg_text
+            assert "--logo-mesh: #6B5A8E" in svg_text
+            assert "prefers-color-scheme: dark" in svg_text
+            assert "--logo-ink: #E2DDEC" in svg_text
+            assert "--logo-mesh: #9E8EC2" in svg_text
+
+            root = ET.fromstring(svg_text)
+            all_tags = {el.tag for el in root.iter()}
+            assert not (all_tags & banned_svg_tags)
+
+            circles = list(root.iter(f"{svg_ns}circle"))
+            lines = list(root.iter(f"{svg_ns}line"))
+            paths = list(root.iter(f"{svg_ns}path"))
+            assert len(circles) == 9
+            assert len(lines) == 16
+            if expect_wordmark:
+                # 1 cursive L path + 7 geometric letterform paths (L-O-C-T-R-A-N)
+                assert len(paths) == 8
+            else:
+                assert len(paths) == 1
+
+        # 512x512 RGBA transparent PNG icon with zero outer crop border
+        with Image.open(logo_png_path) as im:
+            assert im.size == (512, 512)
+            assert im.mode == "RGBA"
+            for corner in ((0, 0), (511, 0), (0, 511), (511, 511)):
+                assert im.getpixel(corner)[3] == 0
+
+        # UI CSS & HTML wire adaptive --logo-ink / --logo-mesh tokens
+        html_text = (static_dir / "index.html").read_text(encoding="utf-8")
+        css_text = (static_dir / "style.css").read_text(encoding="utf-8").lower()
+        assert "loctran-cursive-l" in html_text
+        assert "loctran-mesh-nodes" in html_text
+        assert "logo-mark.svg" in html_text
+        for token in ("#3f3552", "#6b5a8e", "#e2ddec", "#9e8ec2"):
+            assert token in css_text
+
+        # Served via FastAPI static mount
+        assert client.get("/logo.svg").status_code == 200
+        assert client.get("/logo-mark.svg").status_code == 200
+        assert client.get("/logo.png").status_code == 200
+
+    def test_background_pull_setup_and_cross_platform_dialogs(self, client, tmp_path):
+        import subprocess as sp
+
+        from loctran.server import server as srv
+
+        class _SyncThread:
+            def __init__(self, target=None, **_kwargs):
+                self._target = target
+
+            def start(self):
+                if self._target:
+                    self._target()
+
+        # 1. /api/pull-model worker execution (remaining missing -> ready -> failure -> error)
+        old_pull = dict(srv._pull_status)
+        old_mpull = dict(srv._model_pull_status)
+        try:
+            srv._pull_status.update(
+                {"status": "models_missing", "missing": "qwen2.5:7b,glm-ocr"}
+            )
+            with (
+                patch("loctran.server.server.threading.Thread", _SyncThread),
+                patch("loctran.model_policy.pull_model", return_value=True),
+            ):
+                r1 = client.post("/api/pull-model", json={"model": "qwen2.5:7b"})
+                assert r1.status_code == 200
+                assert srv._model_pull_status["qwen2.5:7b"]["status"] == "done"
+                assert srv._pull_status["missing"] == "glm-ocr"
+
+                r2 = client.post("/api/pull-model", json={"model": "glm-ocr"})
+                assert r2.status_code == 200
+                assert srv._pull_status["status"] == "ready"
+                assert "missing" not in srv._pull_status
+
+            with (
+                patch("loctran.server.server.threading.Thread", _SyncThread),
+                patch("loctran.model_policy.pull_model", return_value=False),
+            ):
+                client.post("/api/pull-model", json={"model": "fail:1b"})
+                assert srv._model_pull_status["fail:1b"]["status"] == "failed"
+
+            with (
+                patch("loctran.server.server.threading.Thread", _SyncThread),
+                patch(
+                    "loctran.model_policy.pull_model",
+                    side_effect=RuntimeError("pull boom"),
+                ),
+            ):
+                client.post("/api/pull-model", json={"model": "err:1b"})
+                assert srv._model_pull_status["err:1b"]["status"] == "failed"
+        finally:
+            srv._pull_status.clear()
+            srv._pull_status.update(old_pull)
+            srv._model_pull_status.clear()
+            srv._model_pull_status.update(old_mpull)
+
+        # 2. /api/setup/install worker execution with progress callback
+        old_setup = dict(srv._setup_progress)
+        try:
+            srv._setup_progress["running"] = False
+
+            def _fake_install(prog):
+                prog("Installing...", 50)
+                return {"success": True}
+
+            with (
+                patch("loctran.server.server.threading.Thread", _SyncThread),
+                patch("loctran.setup_deps.install_all", side_effect=_fake_install),
+            ):
+                rs = client.post("/api/setup/install", json={"component": "all"})
+                assert rs.status_code == 200
+                assert srv._setup_progress["done"] is True
+                assert srv._setup_progress["running"] is False
+        finally:
+            srv._setup_progress.clear()
+            srv._setup_progress.update(old_setup)
+
+        # 3. Cross-platform /choose_folder and /open_output_folder branches
+        with (
+            patch.object(srv.sys, "platform", "win32"),
+            patch(
+                "loctran.server.server.subprocess.check_output",
+                return_value=b"C:\\Docs\r\n",
+            ),
+        ):
+            assert client.get("/choose_folder").json()["path"] == "C:\\Docs"
+
+        with (
+            patch.object(srv.sys, "platform", "linux"),
+            patch(
+                "loctran.server.server.subprocess.check_output",
+                side_effect=[FileNotFoundError(), b"/home/u/Docs\n"],
+            ),
+        ):
+            assert client.get("/choose_folder").json()["path"] == "/home/u/Docs"
+
+        with (
+            patch.object(srv.sys, "platform", "linux"),
+            patch(
+                "loctran.server.server.subprocess.check_output",
+                side_effect=FileNotFoundError(),
+            ),
+        ):
+            assert "No dialog tool" in client.get("/choose_folder").json()["error"]
+
+        with (
+            patch.object(srv.sys, "platform", "darwin"),
+            patch(
+                "loctran.server.server.subprocess.check_output",
+                side_effect=sp.CalledProcessError(1, "osascript"),
+            ),
+        ):
+            assert client.get("/choose_folder").json()["error"] == "Selection cancelled"
+
+        out_file = tmp_path / "res.pdf"
+        out_file.write_bytes(b"%PDF")
+        srv.jobs["plat-open"] = {
+            "id": "plat-open",
+            "status": "completed",
+            "result_path": str(out_file),
+            "created_at": time.time(),
+        }
+        try:
+            for plat in ("win32", "linux"):
+                with (
+                    patch.object(srv.sys, "platform", plat),
+                    patch("loctran.server.server.subprocess.run") as mock_run,
+                ):
+                    ro = client.post("/open_output_folder/plat-open")
+                    assert ro.status_code == 200
+                    mock_run.assert_called_once()
+        finally:
+            srv.jobs.pop("plat-open", None)

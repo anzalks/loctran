@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme-pref="system">
 
 <head>
     <meta charset="UTF-8">
@@ -7,1085 +7,708 @@
     <title>Loctran</title>
     <link rel="stylesheet" href="style.css">
     <link rel="manifest" href="manifest.json">
-    <meta name="theme-color" content="#667eea">
+    <meta name="theme-color" content="#F5F3F7" id="meta-theme-color">
+    <link rel="icon" type="image/svg+xml" href="logo-mark.svg">
     <link rel="apple-touch-icon" href="logo.png">
+    <script src="app.js" defer></script>
 </head>
 
 <body>
 
     <!-- First-Run Setup Wizard -->
-    <div id="setup-wizard" class="setup-overlay" style="display:none;">
+    <div id="setup-wizard" class="setup-overlay" style="display: none;" role="dialog" aria-modal="true"
+        aria-labelledby="setup-wizard-title">
         <div class="setup-card">
-            <img src="logo.png" alt="Loctran" style="height:64px;margin-bottom:0.5rem;">
-            <h2>First-Run Setup</h2>
-            <p class="setup-subtitle">Loctran needs a few things to work. One click installs everything.</p>
+            <div class="setup-brand" aria-hidden="true">
+                <svg class="app-mark setup-mark" width="48" height="48" viewBox="6 3 288 288" fill="none">
+                    <g class="loctran-mesh-edges" stroke="var(--logo-mesh)" stroke-width="2.6" stroke-linecap="round">
+                        <line x1="106.80" y1="213.50" x2="146.70" y2="226.50"></line>
+                        <line x1="106.80" y1="213.50" x2="160.90" y2="259.40"></line>
+                        <line x1="146.70" y1="226.50" x2="160.90" y2="259.40"></line>
+                        <line x1="146.70" y1="226.50" x2="183.20" y2="214.30"></line>
+                        <line x1="146.70" y1="226.50" x2="189.80" y2="248.10"></line>
+                        <line x1="160.90" y1="259.40" x2="183.20" y2="214.30"></line>
+                        <line x1="160.90" y1="259.40" x2="189.80" y2="248.10"></line>
+                        <line x1="183.20" y1="214.30" x2="189.80" y2="248.10"></line>
+                        <line x1="183.20" y1="214.30" x2="230.90" y2="260.40"></line>
+                        <line x1="183.20" y1="214.30" x2="236.30" y2="228.70"></line>
+                        <line x1="189.80" y1="248.10" x2="230.90" y2="260.40"></line>
+                        <line x1="189.80" y1="248.10" x2="236.30" y2="228.70"></line>
+                        <line x1="230.90" y1="260.40" x2="236.30" y2="228.70"></line>
+                        <line x1="230.90" y1="260.40" x2="277.90" y2="218.60"></line>
+                        <line x1="236.30" y1="228.70" x2="277.90" y2="218.60"></line>
+                        <line x1="236.30" y1="228.70" x2="277.40" y2="244.60"></line>
+                    </g>
+                    <path class="loctran-cursive-l"
+                        d="M 133.20 86.20 C 144.00 74.50, 153.80 57.50, 153.50 45.00 C 153.20 33.00, 146.50 27.20, 138.50 28.60 C 128.00 30.50, 116.80 46.50, 110.50 68.00 C 103.20 93.00, 98.80 134.00, 91.50 160.00 C 85.20 182.50, 73.00 204.50, 56.50 218.50 C 44.00 229.00, 22.00 231.00, 17.20 215.50 C 13.50 203.00, 28.50 193.50, 46.50 194.00 C 66.00 194.60, 86.50 203.20, 106.80 213.50"
+                        fill="none" stroke="var(--logo-ink)" stroke-width="5.2" stroke-linecap="round"
+                        stroke-linejoin="round"></path>
+                    <g class="loctran-mesh-nodes" fill="var(--logo-mesh)">
+                        <circle cx="106.80" cy="213.50" r="8.0"></circle>
+                        <circle cx="146.70" cy="226.50" r="8.0"></circle>
+                        <circle cx="160.90" cy="259.40" r="8.0"></circle>
+                        <circle cx="183.20" cy="214.30" r="8.0"></circle>
+                        <circle cx="189.80" cy="248.10" r="8.0"></circle>
+                        <circle cx="230.90" cy="260.40" r="8.0"></circle>
+                        <circle cx="236.30" cy="228.70" r="8.0"></circle>
+                        <circle cx="277.90" cy="218.60" r="8.0"></circle>
+                        <circle cx="277.40" cy="244.60" r="8.0"></circle>
+                    </g>
+                </svg>
+            </div>
+            <h2 id="setup-wizard-title">First-Run Setup</h2>
+            <p class="setup-subtitle">Loctran executes locally on this machine. Install missing engines in one click.</p>
 
             <div class="setup-checklist" id="setup-checklist">
                 <div class="setup-item" id="si-tesseract">
-                    <span class="setup-icon" data-comp="tesseract">&#9898;</span>
+                    <span class="setup-icon" data-comp="tesseract" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                            <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.5"></circle>
+                        </svg>
+                    </span>
                     <div class="setup-info">
                         <strong>Tesseract OCR</strong>
                         <span class="setup-detail" id="sd-tesseract">Checking...</span>
                     </div>
-                    <button class="setup-action-btn" data-comp="tesseract"
-                        onclick="setupInstall('tesseract',this)">Install</button>
+                    <button type="button" class="setup-action-btn" data-comp="tesseract">Install</button>
                 </div>
                 <div class="setup-item" id="si-ollama">
-                    <span class="setup-icon" data-comp="ollama">&#9898;</span>
+                    <span class="setup-icon" data-comp="ollama" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                            <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.5"></circle>
+                        </svg>
+                    </span>
                     <div class="setup-info">
-                        <strong>Ollama</strong>
+                        <strong>Ollama Runtime</strong>
                         <span class="setup-detail" id="sd-ollama">Checking...</span>
                     </div>
-                    <button class="setup-action-btn" data-comp="ollama"
-                        onclick="setupInstall('ollama',this)">Install</button>
+                    <button type="button" class="setup-action-btn" data-comp="ollama">Install</button>
                 </div>
                 <div class="setup-item" id="si-models">
-                    <span class="setup-icon" data-comp="models">&#9898;</span>
+                    <span class="setup-icon" data-comp="models" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                            <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.5"></circle>
+                        </svg>
+                    </span>
                     <div class="setup-info">
                         <strong>AI Models</strong>
                         <span class="setup-detail" id="sd-models">Checking...</span>
                     </div>
-                    <button class="setup-action-btn" data-comp="models"
-                        onclick="setupInstall('models',this)">Pull</button>
+                    <button type="button" class="setup-action-btn" data-comp="models">Pull</button>
                 </div>
             </div>
 
-            <div class="setup-progress-area" id="setup-progress-area" style="display:none;">
+            <div class="setup-progress-area" id="setup-progress-area" style="display: none;">
                 <div class="setup-progress-bar">
                     <div class="setup-progress-fill" id="setup-progress-fill"></div>
                 </div>
                 <p class="setup-progress-text" id="setup-progress-text"></p>
             </div>
 
-            <div class="setup-manual" id="setup-manual" style="display:none;">
-                <p>Some installs need your terminal. Run:</p>
+            <div class="setup-manual" id="setup-manual" style="display: none;">
+                <p>Manual terminal step required. Run:</p>
                 <code id="setup-manual-cmd"></code>
-                <button class="setup-action-btn" onclick="setupRecheck()">Re-check</button>
+                <button type="button" class="setup-action-btn" id="setup-recheck-btn">Re-check</button>
             </div>
 
             <div class="setup-buttons">
-                <button class="setup-install-all" id="setup-install-all-btn"
-                    onclick="setupInstall('all',this)">Install All</button>
-                <button class="setup-skip" onclick="setupSkip()">Skip for now</button>
+                <button type="button" class="setup-install-all" id="setup-install-all-btn">Install All</button>
+                <button type="button" class="setup-skip" id="setup-skip-btn">Skip for now</button>
             </div>
         </div>
     </div>
 
-    <div class="app-container">
-        <!-- Landing Page (New) -->
-        <div id="landing-page">
-            <div class="app-header">
-                <img src="logo.png" alt="Loctran Logo" style="height: 120px; margin-bottom: 0.5rem;">
-                <p>Private, Local, & Powerful PDF Tools</p>
-            </div>
-
-            <div class="feature-cards">
-                <!-- Translator Card -->
-                <div class="feature-card" onclick="navigateTo('translator')">
-                    <div class="card-icon">
-                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M4 5h7"></path>
-                            <path d="M7.5 5v-.5A1.5 1.5 0 0 1 9 3"></path>
-                            <path d="M4 5c0 4 2.5 6 5 8"></path>
-                            <path d="M11 5c0 3-1.5 5-3.5 7"></path>
-                            <path d="M13.5 18h7"></path>
-                            <path d="M17 14l3.5 7"></path>
-                            <path d="M14 21l3-7"></path>
-                            <path d="M10 12l3 3"></path>
+    <main class="app-shell">
+        <div class="app-container">
+            <!-- 40px Precision macOS Window Toolbar -->
+            <header class="macos-toolbar">
+                <div class="toolbar-left">
+                    <button type="button" id="toolbar-home-btn" class="toolbar-brand-btn"
+                        title="Loctran Home">
+                        <svg class="app-mark toolbar-logo-mark" width="20" height="20" viewBox="6 3 288 288"
+                            fill="none" aria-hidden="true">
+                            <g class="loctran-mesh-edges" stroke="var(--logo-mesh)" stroke-width="5.5"
+                                stroke-linecap="round">
+                                <line x1="106.80" y1="213.50" x2="146.70" y2="226.50"></line>
+                                <line x1="106.80" y1="213.50" x2="160.90" y2="259.40"></line>
+                                <line x1="146.70" y1="226.50" x2="160.90" y2="259.40"></line>
+                                <line x1="146.70" y1="226.50" x2="183.20" y2="214.30"></line>
+                                <line x1="146.70" y1="226.50" x2="189.80" y2="248.10"></line>
+                                <line x1="160.90" y1="259.40" x2="183.20" y2="214.30"></line>
+                                <line x1="160.90" y1="259.40" x2="189.80" y2="248.10"></line>
+                                <line x1="183.20" y1="214.30" x2="189.80" y2="248.10"></line>
+                                <line x1="183.20" y1="214.30" x2="230.90" y2="260.40"></line>
+                                <line x1="183.20" y1="214.30" x2="236.30" y2="228.70"></line>
+                                <line x1="189.80" y1="248.10" x2="230.90" y2="260.40"></line>
+                                <line x1="189.80" y1="248.10" x2="236.30" y2="228.70"></line>
+                                <line x1="230.90" y1="260.40" x2="236.30" y2="228.70"></line>
+                                <line x1="230.90" y1="260.40" x2="277.90" y2="218.60"></line>
+                                <line x1="236.30" y1="228.70" x2="277.90" y2="218.60"></line>
+                                <line x1="236.30" y1="228.70" x2="277.40" y2="244.60"></line>
+                            </g>
+                            <path class="loctran-cursive-l"
+                                d="M 133.20 86.20 C 144.00 74.50, 153.80 57.50, 153.50 45.00 C 153.20 33.00, 146.50 27.20, 138.50 28.60 C 128.00 30.50, 116.80 46.50, 110.50 68.00 C 103.20 93.00, 98.80 134.00, 91.50 160.00 C 85.20 182.50, 73.00 204.50, 56.50 218.50 C 44.00 229.00, 22.00 231.00, 17.20 215.50 C 13.50 203.00, 28.50 193.50, 46.50 194.00 C 66.00 194.60, 86.50 203.20, 106.80 213.50"
+                                fill="none" stroke="var(--logo-ink)" stroke-width="10.5" stroke-linecap="round"
+                                stroke-linejoin="round"></path>
+                            <g class="loctran-mesh-nodes" fill="var(--logo-mesh)">
+                                <circle cx="106.80" cy="213.50" r="10.5"></circle>
+                                <circle cx="146.70" cy="226.50" r="10.5"></circle>
+                                <circle cx="160.90" cy="259.40" r="10.5"></circle>
+                                <circle cx="183.20" cy="214.30" r="10.5"></circle>
+                                <circle cx="189.80" cy="248.10" r="10.5"></circle>
+                                <circle cx="230.90" cy="260.40" r="10.5"></circle>
+                                <circle cx="236.30" cy="228.70" r="10.5"></circle>
+                                <circle cx="277.90" cy="218.60" r="10.5"></circle>
+                                <circle cx="277.40" cy="244.60" r="10.5"></circle>
+                            </g>
                         </svg>
+                        <span class="toolbar-app-name">Loctran</span>
+                    </button>
+                    <span class="toolbar-divider" aria-hidden="true"></span>
+                    <div class="toolbar-telemetry" title="All processing executes locally on loopback">
+                        <span id="engine-led" class="status-led" data-led="idle" aria-hidden="true"></span>
+                        <span id="engine-readout" class="engine-readout">127.0.0.1 &middot; Local</span>
                     </div>
-                    <h3>Translator</h3>
-                    <p>Translate PDFs locally preserving layout.</p>
                 </div>
 
-                <!-- Converter Card -->
-                <div class="feature-card" onclick="navigateTo('converter')">
-                    <div class="card-icon">
-                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="2">
-                            <path d="M3 15v4c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2v-4M17 9l-5 5-5-5M12 12.8V2.5" />
+                <!-- Center: Compact 26px Tool Switcher (Visible inside Translator / Converter) -->
+                <div id="toolbar-nav" class="toolbar-center" style="display: none;">
+                    <button type="button" id="back-btn" class="toolbar-back-btn" aria-label="Back to Home"
+                        title="Back to Home">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                            stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M10 12.5 5.5 8 10 3.5"></path>
                         </svg>
+                    </button>
+                    <div class="segmented-control mode-segmented" id="mode-switcher" role="group"
+                        aria-label="Active Tool">
+                        <span class="segmented-thumb" id="mode-segmented-thumb" aria-hidden="true"></span>
                     </div>
-                    <h3>Converter</h3>
-                    <p>Compress PDFs and convert formats.</p>
-                </div>
-            </div>
-        </div>
-
-        <!-- Translator / Converter Header (Hidden initially) -->
-        <div id="feature-header" style="display: none;">
-            <button onclick="navigateTo('landing')"
-                style="background:none; border:none; cursor:pointer; font-size:1.5rem; position:absolute; left:20px; top:20px;">
-                ←
-            </button>
-            <div class="app-header">
-                <img src="logo.png" alt="Loctran Logo" style="height: 80px; margin-bottom: 0.2rem;">
-                <p id="feature-title">PDF Translator</p>
-            </div>
-        </div>
-
-        <!-- Step 1: Upload (Smart Drag & Drop) - Shared UI but differentiated by logic -->
-        <div id="upload-section" style="display: none;">
-
-            <div class="upload-zone" id="drop-zone">
-                <div class="upload-icon">
-                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                        <polyline points="14 2 14 8 20 8"></polyline>
-                        <line x1="16" y1="13" x2="8" y2="13"></line>
-                        <line x1="16" y1="17" x2="8" y2="17"></line>
-                        <polyline points="10 9 9 9 8 9"></polyline>
-                    </svg>
-                </div>
-                <div class="upload-text">Drag & Drop PDF / Image / TXT here</div>
-                <div class="upload-subtext">PDF, JPG, PNG, TXT — max 50 MB</div>
-                <input type="file" id="file-input" accept=".pdf,.jpg,.jpeg,.png,.txt" style="display: none;">
-            </div>
-
-            <!-- F5.2: Inline error panel (replaces alert/reload) -->
-            <div id="error-panel" class="error-panel" style="display: none;">
-                <p id="error-message"></p>
-                <button id="error-retry-btn" style="display:none;">Retry</button>
-                <button id="error-default-btn" style="display:none;">Use default output folder</button>
-                <button id="error-dismiss-btn">Dismiss</button>
-            </div>
-
-            <p id="file-name"
-                style="color: var(--accent-color); font-weight: 600; margin-bottom: 1rem; display: none; margin-top: 1rem; text-align: center;">
-            </p>
-
-            <!-- Translator Specific Controls -->
-            <div id="translator-controls" class="controls">
-                <!-- Ollama status banner -->
-                <div id="ollama-status" class="ollama-status-banner checking" style="display: none;">
-                    <span class="status-icon"></span>
-                    <span class="status-text"></span>
                 </div>
 
-                <div id="startup-warning-banner" class="startup-warning-banner" style="display: none; grid-column: 1 / -1;">
-                    <div>
-                        <strong>Large model warning</strong>
-                        <div>This machine may run better with a smaller translation model.</div>
+                <!-- Right: Standard macOS 26px 3-Way Appearance Segmented Control -->
+                <div class="toolbar-right">
+                    <div id="appearance-control" class="segmented-control appearance-segmented" role="radiogroup"
+                        aria-label="Appearance" style="--seg-index: 2;">
+                        <span class="segmented-thumb" aria-hidden="true"></span>
+                        <button type="button" class="segmented-btn" role="radio" data-theme-opt="light"
+                            aria-checked="false" tabindex="-1" title="Light Appearance">
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                                stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                                <circle cx="8" cy="8" r="2.6"></circle>
+                                <path
+                                    d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.15 1.15M11.45 11.45l1.15 1.15M12.6 3.4l-1.15 1.15M4.55 11.45 3.4 12.6">
+                                </path>
+                            </svg>
+                            <span>Light</span>
+                        </button>
+                        <button type="button" class="segmented-btn" role="radio" data-theme-opt="dark"
+                            aria-checked="false" tabindex="-1" title="Dark Appearance">
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                                stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7Z"></path>
+                            </svg>
+                            <span>Dark</span>
+                        </button>
+                        <button type="button" class="segmented-btn" role="radio" data-theme-opt="system"
+                            aria-checked="true" tabindex="0" title="Match System Appearance">
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                                stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="2" y="2.5" width="12" height="8.2" rx="1.5"></rect>
+                                <path d="M5.5 13.5h5M8 10.7v2.8"></path>
+                            </svg>
+                            <span>System</span>
+                        </button>
                     </div>
-                    <button type="button" id="dismiss-startup-warning">Dismiss</button>
                 </div>
+            </header>
 
-                <!-- Line 1: Translation Model -->
-                <div class="control-group" style="grid-column: 1 / -1;">
-                    <label for="translate-model">Translation Model</label>
-                    <select id="translate-model">
-                        <option value="">Loading models…</option>
-                    </select>
-                </div>
+            <div class="window-body">
+                <!-- Landing Page -->
+                <section id="landing-page" class="landing-section">
+                    <div class="app-header landing-header">
+                        <div class="hero-logo-wrap">
+                            <svg class="hero-logo-svg" viewBox="8 18 502 256" role="img" aria-label="Loctran">
+                                <g class="loctran-mesh-edges" stroke="var(--logo-mesh)" stroke-width="2.35"
+                                    stroke-linecap="round">
+                                    <line x1="106.80" y1="213.50" x2="146.70" y2="226.50"></line>
+                                    <line x1="106.80" y1="213.50" x2="160.90" y2="259.40"></line>
+                                    <line x1="146.70" y1="226.50" x2="160.90" y2="259.40"></line>
+                                    <line x1="146.70" y1="226.50" x2="183.20" y2="214.30"></line>
+                                    <line x1="146.70" y1="226.50" x2="189.80" y2="248.10"></line>
+                                    <line x1="160.90" y1="259.40" x2="183.20" y2="214.30"></line>
+                                    <line x1="160.90" y1="259.40" x2="189.80" y2="248.10"></line>
+                                    <line x1="183.20" y1="214.30" x2="189.80" y2="248.10"></line>
+                                    <line x1="183.20" y1="214.30" x2="230.90" y2="260.40"></line>
+                                    <line x1="183.20" y1="214.30" x2="236.30" y2="228.70"></line>
+                                    <line x1="189.80" y1="248.10" x2="230.90" y2="260.40"></line>
+                                    <line x1="189.80" y1="248.10" x2="236.30" y2="228.70"></line>
+                                    <line x1="230.90" y1="260.40" x2="236.30" y2="228.70"></line>
+                                    <line x1="230.90" y1="260.40" x2="277.90" y2="218.60"></line>
+                                    <line x1="236.30" y1="228.70" x2="277.90" y2="218.60"></line>
+                                    <line x1="236.30" y1="228.70" x2="277.40" y2="244.60"></line>
+                                </g>
+                                <path class="loctran-cursive-l"
+                                    d="M 133.20 86.20 C 144.00 74.50, 153.80 57.50, 153.50 45.00 C 153.20 33.00, 146.50 27.20, 138.50 28.60 C 128.00 30.50, 116.80 46.50, 110.50 68.00 C 103.20 93.00, 98.80 134.00, 91.50 160.00 C 85.20 182.50, 73.00 204.50, 56.50 218.50 C 44.00 229.00, 22.00 231.00, 17.20 215.50 C 13.50 203.00, 28.50 193.50, 46.50 194.00 C 66.00 194.60, 86.50 203.20, 106.80 213.50"
+                                    fill="none" stroke="var(--logo-ink)" stroke-width="4.20" stroke-linecap="round"
+                                    stroke-linejoin="round"></path>
+                                <g class="loctran-mesh-nodes" fill="var(--logo-mesh)">
+                                    <circle cx="106.80" cy="213.50" r="7.30"></circle>
+                                    <circle cx="146.70" cy="226.50" r="7.30"></circle>
+                                    <circle cx="160.90" cy="259.40" r="7.30"></circle>
+                                    <circle cx="183.20" cy="214.30" r="7.30"></circle>
+                                    <circle cx="189.80" cy="248.10" r="7.30"></circle>
+                                    <circle cx="230.90" cy="260.40" r="7.30"></circle>
+                                    <circle cx="236.30" cy="228.70" r="7.30"></circle>
+                                    <circle cx="277.90" cy="218.60" r="7.30"></circle>
+                                    <circle cx="277.40" cy="244.60" r="7.30"></circle>
+                                </g>
+                                <g class="loctran-wordmark" fill="none" stroke="var(--logo-ink)" stroke-width="4.40"
+                                    stroke-miterlimit="3">
+                                    <path d="M 158.00 123.50 L 158.00 172.50 L 189.50 172.50" stroke-linecap="butt"
+                                        stroke-linejoin="miter"></path>
+                                    <path
+                                        d="M 220.00 125.50 C 233.25 125.50, 244.00 136.02, 244.00 149.00 C 244.00 161.98, 233.25 172.50, 220.00 172.50 C 206.75 172.50, 196.00 161.98, 196.00 149.00 C 196.00 136.02, 206.75 125.50, 220.00 125.50 Z"
+                                        stroke-linecap="butt" stroke-linejoin="round"></path>
+                                    <path
+                                        d="M 298.05 132.97 C 291.33 125.91, 280.88 123.60, 271.70 127.14 C 262.53 130.67, 256.50 139.35, 256.50 149.00 C 256.50 158.65, 262.53 167.33, 271.70 170.86 C 280.88 174.40, 291.33 172.09, 298.05 165.03"
+                                        stroke-linecap="butt" stroke-linejoin="round"></path>
+                                    <path d="M 303.50 125.70 L 343.50 125.70 M 323.30 125.70 L 323.30 174.50"
+                                        stroke-linecap="butt" stroke-linejoin="miter"></path>
+                                    <path
+                                        d="M 355.00 174.50 L 355.00 125.70 L 374.20 125.70 C 382.37 125.70, 389.00 132.37, 389.00 140.60 C 389.00 148.83, 382.37 155.50, 374.20 155.50 L 355.00 155.50 M 376.30 155.10 L 390.80 174.50"
+                                        stroke-linecap="butt" stroke-linejoin="miter"></path>
+                                    <path d="M 399.80 174.50 L 423.00 125.80 L 446.20 174.50 M 407.60 158.30 L 438.40 158.30"
+                                        stroke-linecap="butt" stroke-linejoin="miter"></path>
+                                    <path d="M 459.80 174.50 L 459.80 125.80 L 497.00 173.00 L 497.00 123.50"
+                                        stroke-linecap="butt" stroke-linejoin="miter"></path>
+                                </g>
+                            </svg>
+                        </div>
+                        <h1>Loctran</h1>
+                        <p class="hero-tagline">Local document translation and compression instrument. Zero network egress.</p>
+                    </div>
 
-                <!-- F5.9: Source Language -->
-                <div class="control-group" style="grid-column: 1 / -1;">
-                    <label for="source-lang-select">Source Language</label>
-                    <select id="source-lang-select">
-                        <option value="auto" selected>Auto-detect</option>
-                        <option value="Arabic">Arabic</option>
-                        <option value="Chinese (Simplified)">Chinese (Simplified)</option>
-                        <option value="Chinese (Traditional)">Chinese (Traditional)</option>
-                        <option value="Dutch">Dutch</option>
-                        <option value="English">English</option>
-                        <option value="French">French</option>
-                        <option value="German">German</option>
-                        <option value="Hindi">Hindi</option>
-                        <option value="Indonesian">Indonesian</option>
-                        <option value="Italian">Italian</option>
-                        <option value="Japanese">Japanese</option>
-                        <option value="Korean">Korean</option>
-                        <option value="Persian">Persian</option>
-                        <option value="Polish">Polish</option>
-                        <option value="Portuguese">Portuguese</option>
-                        <option value="Russian">Russian</option>
-                        <option value="Spanish">Spanish</option>
-                        <option value="Turkish">Turkish</option>
-                        <option value="Ukrainian">Ukrainian</option>
-                        <option value="Vietnamese">Vietnamese</option>
-                    </select>
-                </div>
+                    <div class="feature-cards">
+                        <!-- Translator Card -->
+                        <div class="feature-card" data-mode="translator" role="button" tabindex="0"
+                            aria-label="Open Translator">
+                            <div class="card-top">
+                                <div class="card-icon">
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"
+                                        aria-hidden="true">
+                                        <path d="m5 8 6 6"></path>
+                                        <path d="m4 14 6-6 2-3"></path>
+                                        <path d="M2 5h12"></path>
+                                        <path d="M7 2h1"></path>
+                                        <path d="m22 22-5-10-5 10"></path>
+                                        <path d="M14 18h6"></path>
+                                    </svg>
+                                </div>
+                                <svg class="card-chevron" width="15" height="15" viewBox="0 0 16 16" fill="none"
+                                    stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                                    stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M6 3.5 10.5 8 6 12.5"></path>
+                                </svg>
+                            </div>
+                            <h3>Translator</h3>
+                            <p>Translate PDFs, scans, and images on-device while preserving spatial page layout.</p>
+                            <div class="card-meta">
+                                <span>Layout HTML</span>
+                                <span class="meta-sep" aria-hidden="true">/</span>
+                                <span>Ollama + Tesseract</span>
+                            </div>
+                        </div>
 
-                <!-- Target Language -->
-                <div class="control-group" style="grid-column: 1 / -1;">
-                    <label for="lang-select">Target Language</label>
-                    <select id="lang-select">
-                        <option value="Afrikaans">Afrikaans</option>
-                        <option value="Albanian">Albanian</option>
-                        <option value="Amharic">Amharic</option>
-                        <option value="Arabic">Arabic</option>
-                        <option value="Armenian">Armenian</option>
-                        <option value="Azerbaijani">Azerbaijani</option>
-                        <option value="Basque">Basque</option>
-                        <option value="Belarusian">Belarusian</option>
-                        <option value="Bengali">Bengali</option>
-                        <option value="Bosnian">Bosnian</option>
-                        <option value="Bulgarian">Bulgarian</option>
-                        <option value="Catalan">Catalan</option>
-                        <option value="Cebuano">Cebuano</option>
-                        <option value="Chinese (Simplified)">Chinese (Simplified)</option>
-                        <option value="Chinese (Traditional)">Chinese (Traditional)</option>
-                        <option value="Corsican">Corsican</option>
-                        <option value="Croatian">Croatian</option>
-                        <option value="Czech">Czech</option>
-                        <option value="Danish">Danish</option>
-                        <option value="Dutch">Dutch</option>
-                        <option value="English" selected>English</option>
-                        <option value="Esperanto">Esperanto</option>
-                        <option value="Estonian">Estonian</option>
-                        <option value="Finnish">Finnish</option>
-                        <option value="French">French</option>
-                        <option value="Frisian">Frisian</option>
-                        <option value="Galician">Galician</option>
-                        <option value="Georgian">Georgian</option>
-                        <option value="German">German</option>
-                        <option value="Greek">Greek</option>
-                        <option value="Gujarati">Gujarati</option>
-                        <option value="Haitian Creole">Haitian Creole</option>
-                        <option value="Hausa">Hausa</option>
-                        <option value="Hawaiian">Hawaiian</option>
-                        <option value="Hebrew">Hebrew</option>
-                        <option value="Hindi">Hindi</option>
-                        <option value="Hmong">Hmong</option>
-                        <option value="Hungarian">Hungarian</option>
-                        <option value="Icelandic">Icelandic</option>
-                        <option value="Igbo">Igbo</option>
-                        <option value="Indonesian">Indonesian</option>
-                        <option value="Irish">Irish</option>
-                        <option value="Italian">Italian</option>
-                        <option value="Japanese">Japanese</option>
-                        <option value="Javanese">Javanese</option>
-                        <option value="Kannada">Kannada</option>
-                        <option value="Kazakh">Kazakh</option>
-                        <option value="Khmer">Khmer</option>
-                        <option value="Kinyarwanda">Kinyarwanda</option>
-                        <option value="Korean">Korean</option>
-                        <option value="Kurdish">Kurdish</option>
-                        <option value="Kyrgyz">Kyrgyz</option>
-                        <option value="Lao">Lao</option>
-                        <option value="Latin">Latin</option>
-                        <option value="Latvian">Latvian</option>
-                        <option value="Lithuanian">Lithuanian</option>
-                        <option value="Luxembourgish">Luxembourgish</option>
-                        <option value="Macedonian">Macedonian</option>
-                        <option value="Malagasy">Malagasy</option>
-                        <option value="Malay">Malay</option>
-                        <option value="Malayalam">Malayalam</option>
-                        <option value="Maltese">Maltese</option>
-                        <option value="Maori">Maori</option>
-                        <option value="Marathi">Marathi</option>
-                        <option value="Mongolian">Mongolian</option>
-                        <option value="Myanmar (Burmese)">Myanmar (Burmese)</option>
-                        <option value="Nepali">Nepali</option>
-                        <option value="Norwegian">Norwegian</option>
-                        <option value="Nyanja (Chichewa)">Nyanja (Chichewa)</option>
-                        <option value="Odia (Oriya)">Odia (Oriya)</option>
-                        <option value="Pashto">Pashto</option>
-                        <option value="Persian">Persian</option>
-                        <option value="Polish">Polish</option>
-                        <option value="Portuguese">Portuguese</option>
-                        <option value="Punjabi">Punjabi</option>
-                        <option value="Romanian">Romanian</option>
-                        <option value="Russian">Russian</option>
-                        <option value="Samoan">Samoan</option>
-                        <option value="Scots Gaelic">Scots Gaelic</option>
-                        <option value="Serbian">Serbian</option>
-                        <option value="Sesotho">Sesotho</option>
-                        <option value="Shona">Shona</option>
-                        <option value="Sindhi">Sindhi</option>
-                        <option value="Sinhala">Sinhala</option>
-                        <option value="Slovak">Slovak</option>
-                        <option value="Slovenian">Slovenian</option>
-                        <option value="Somali">Somali</option>
-                        <option value="Spanish">Spanish</option>
-                        <option value="Sundanese">Sundanese</option>
-                        <option value="Swahili">Swahili</option>
-                        <option value="Swedish">Swedish</option>
-                        <option value="Tagalog (Filipino)">Tagalog (Filipino)</option>
-                        <option value="Tajik">Tajik</option>
-                        <option value="Tamil">Tamil</option>
-                        <option value="Tatar">Tatar</option>
-                        <option value="Telugu">Telugu</option>
-                        <option value="Thai">Thai</option>
-                        <option value="Turkish">Turkish</option>
-                        <option value="Turkmen">Turkmen</option>
-                        <option value="Ukrainian">Ukrainian</option>
-                        <option value="Urdu">Urdu</option>
-                        <option value="Uyghur">Uyghur</option>
-                        <option value="Uzbek">Uzbek</option>
-                        <option value="Vietnamese">Vietnamese</option>
-                        <option value="Welsh">Welsh</option>
-                        <option value="Xhosa">Xhosa</option>
-                        <option value="Yiddish">Yiddish</option>
-                        <option value="Yoruba">Yoruba</option>
-                        <option value="Zulu">Zulu</option>
-                    </select>
-                </div>
-
-                <!-- Line 3: Vision OCR checkbox + conditional OCR model picker -->
-                <div style="grid-column: 1 / -1; margin-top: 5px; padding: 10px; background: #f8fafc; border-radius: 6px;">
-                    <label style="display: flex; align-items: center; gap: 10px; font-weight: 500; cursor: pointer;">
-                        <input type="checkbox" id="ai-ocr-checkbox" onchange="toggleVisionRow()">
-                        <span style="font-size: 0.95rem;">Use Vision Model for OCR</span>
-                    </label>
-                    <div id="vision-row" style="display:none; margin-top: 8px;">
-                        <div class="control-group">
-                            <label for="vision-model">OCR Model</label>
-                            <select id="vision-model">
-                                <option value="">Loading models…</option>
-                            </select>
+                        <!-- Converter Card -->
+                        <div class="feature-card" data-mode="converter" role="button" tabindex="0"
+                            aria-label="Open Converter">
+                            <div class="card-top">
+                                <div class="card-icon">
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"
+                                        aria-hidden="true">
+                                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                                        <polyline points="14 2 14 8 20 8"></polyline>
+                                        <path d="M12 18v-6"></path>
+                                        <path d="m9 15 3 3 3-3"></path>
+                                    </svg>
+                                </div>
+                                <svg class="card-chevron" width="15" height="15" viewBox="0 0 16 16" fill="none"
+                                    stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                                    stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M6 3.5 10.5 8 6 12.5"></path>
+                                </svg>
+                            </div>
+                            <h3>Converter</h3>
+                            <p>Compress large PDFs to deterministic byte budgets or rasterize pages to JPG and PNG.</p>
+                            <div class="card-meta">
+                                <span>Target KB &middot; MB</span>
+                                <span class="meta-sep" aria-hidden="true">/</span>
+                                <span>PDF &middot; JPG &middot; PNG</span>
+                            </div>
                         </div>
                     </div>
-                </div>
+                </section>
 
-            </div>
-
-            <!-- Converter Specific Controls -->
-
-            <div id="converter-controls" class="controls" style="display: none;">
-                <div class="control-group">
-                    <label>Target Size</label>
-                    <div style="display:flex; gap:4px;">
-                        <input type="number" id="size-input" value="200" min="1" style="flex:1;">
-                        <select id="size-unit" style="width:75px;">
-                            <option value="KB" selected>KB</option>
-                            <option value="MB">MB</option>
-                        </select>
+                <!-- Active Tool Section Header (Hidden on Landing) -->
+                <div id="feature-header" class="feature-header" style="display: none;">
+                    <div class="app-header workspace-heading">
+                        <p id="feature-title" class="feature-title">PDF Translator</p>
+                        <span id="feature-subtitle" class="feature-subtitle">On-device OCR extraction and local LLM
+                            layout translation</span>
                     </div>
                 </div>
-                <div class="control-group">
-                    <label for="format-select">Format</label>
-                    <select id="format-select">
-                        <option value="pdf" selected>PDF (Compress)</option>
-                        <option value="jpg">JPG (Convert)</option>
-                        <option value="png">PNG (Convert)</option>
-                    </select>
+
+                <!-- Workspace-level Error Panel (OUTSIDE #upload-section so failure recovery never hides it) -->
+                <div id="error-panel" class="error-panel" role="alert" style="display: none;">
+                    <div class="error-content">
+                        <svg class="error-icon" width="16" height="16" viewBox="0 0 16 16" fill="none"
+                            stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+                            aria-hidden="true">
+                            <circle cx="8" cy="8" r="6.25"></circle>
+                            <path d="M8 5v3.4M8 11h.01"></path>
+                        </svg>
+                        <p id="error-message"></p>
+                    </div>
+                    <div class="error-actions">
+                        <button type="button" id="error-retry-btn" class="error-btn error-btn-primary"
+                            style="display: none;">Retry</button>
+                        <button type="button" id="error-default-btn" class="error-btn error-btn-primary"
+                            style="display: none;">Use default output folder</button>
+                        <button type="button" id="error-dismiss-btn" class="error-btn">Dismiss</button>
+                    </div>
+                </div>
+
+                <!-- Step 1: Upload & Configure -->
+                <div id="upload-section" class="upload-section" style="display: none;">
+
+                    <div class="upload-zone" id="drop-zone" role="button" tabindex="0"
+                        aria-label="Upload PDF, JPG, PNG, or TXT file">
+                        <input type="file" id="file-input" accept=".pdf,.jpg,.jpeg,.png,.txt" style="display: none;">
+
+                        <!-- Empty Dropzone Prompt -->
+                        <div id="drop-zone-prompt" class="drop-zone-prompt">
+                            <div class="upload-icon">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"
+                                    aria-hidden="true">
+                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                                    <polyline points="14 2 14 8 20 8"></polyline>
+                                    <path d="M12 12v6"></path>
+                                    <path d="m9.5 14.5 2.5-2.5 2.5 2.5"></path>
+                                </svg>
+                            </div>
+                            <div class="upload-copy">
+                                <div class="upload-text">Drop document here, or <span
+                                        class="upload-browse-link">Choose File…</span></div>
+                                <div class="upload-subtext">PDF, JPG, PNG, TXT &middot; Max 50 MB</div>
+                            </div>
+                        </div>
+
+                        <!-- Selected File Summary -->
+                        <div id="file-summary" class="file-summary" style="display: none;">
+                            <div class="file-badge" id="file-ext-badge">PDF</div>
+                            <div class="file-meta">
+                                <p id="file-name" class="file-name" style="display: none;"></p>
+                                <span id="file-size" class="file-size"></span>
+                            </div>
+                            <button type="button" id="clear-file-btn" class="clear-file-btn"
+                                aria-label="Remove selected file" title="Remove selected file">
+                                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                                    stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                                    <path d="M4 4l8 8M12 4l-8 8"></path>
+                                </svg>
+                                <span>Clear</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Translator Specific Controls (macOS System Settings Grouped Form) -->
+                    <div id="translator-controls" class="controls">
+                        <!-- Ollama status banner -->
+                        <div id="ollama-status" class="ollama-status-banner checking" style="display: none;">
+                            <span class="status-icon"></span>
+                            <span class="status-text"></span>
+                        </div>
+
+                        <!-- Hardware large-model warning -->
+                        <div id="startup-warning-banner" class="startup-warning-banner" style="display: none;">
+                            <div class="startup-warning-copy">
+                                <strong>Large model warning</strong>
+                                <div>This machine may run faster with a smaller translation model.</div>
+                            </div>
+                            <button type="button" id="dismiss-startup-warning">Dismiss</button>
+                        </div>
+
+                        <div class="macos-group control-full">
+                            <!-- Row 1: Translation Model -->
+                            <div class="macos-row">
+                                <div class="macos-row-label">
+                                    <label for="translate-model">Translation Model</label>
+                                    <span class="macos-row-hint">Local Ollama LLM used for text segments</span>
+                                </div>
+                                <div class="macos-row-control control-group">
+                                    <select id="translate-model">
+                                        <option value="">Loading models…</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- Row 2: 2-Column Source & Target Language Pair -->
+                            <div class="macos-row macos-row-split">
+                                <div class="split-col control-group">
+                                    <label for="source-lang-select">Source Language</label>
+                                    <select id="source-lang-select">
+                                        <option value="auto" selected>Auto-detect</option>
+                                        <option value="ar">Arabic</option>
+                                        <option value="zh-cn">Chinese (Simplified)</option>
+                                        <option value="zh-tw">Chinese (Traditional)</option>
+                                        <option value="cs">Czech</option>
+                                        <option value="da">Danish</option>
+                                        <option value="nl">Dutch</option>
+                                        <option value="en">English</option>
+                                        <option value="fi">Finnish</option>
+                                        <option value="fr">French</option>
+                                        <option value="de">German</option>
+                                        <option value="hi">Hindi</option>
+                                        <option value="id">Indonesian</option>
+                                        <option value="it">Italian</option>
+                                        <option value="ja">Japanese</option>
+                                        <option value="ko">Korean</option>
+                                        <option value="nb">Norwegian</option>
+                                        <option value="fa">Persian</option>
+                                        <option value="pl">Polish</option>
+                                        <option value="pt">Portuguese</option>
+                                        <option value="ru">Russian</option>
+                                        <option value="es">Spanish</option>
+                                        <option value="sv">Swedish</option>
+                                        <option value="th">Thai</option>
+                                        <option value="tr">Turkish</option>
+                                        <option value="uk">Ukrainian</option>
+                                        <option value="vi">Vietnamese</option>
+                                    </select>
+                                </div>
+
+                                <div class="split-col control-group">
+                                    <label for="lang-select">Target Language</label>
+                                    <select id="lang-select">
+                                        <option value="Afrikaans">Afrikaans</option>
+                                        <option value="Albanian">Albanian</option>
+                                        <option value="Amharic">Amharic</option>
+                                        <option value="Arabic">Arabic</option>
+                                        <option value="Armenian">Armenian</option>
+                                        <option value="Azerbaijani">Azerbaijani</option>
+                                        <option value="Basque">Basque</option>
+                                        <option value="Belarusian">Belarusian</option>
+                                        <option value="Bengali">Bengali</option>
+                                        <option value="Bosnian">Bosnian</option>
+                                        <option value="Bulgarian">Bulgarian</option>
+                                        <option value="Catalan">Catalan</option>
+                                        <option value="Cebuano">Cebuano</option>
+                                        <option value="Chinese (Simplified)">Chinese (Simplified)</option>
+                                        <option value="Chinese (Traditional)">Chinese (Traditional)</option>
+                                        <option value="Corsican">Corsican</option>
+                                        <option value="Croatian">Croatian</option>
+                                        <option value="Czech">Czech</option>
+                                        <option value="Danish">Danish</option>
+                                        <option value="Dutch">Dutch</option>
+                                        <option value="English" selected>English</option>
+                                        <option value="Esperanto">Esperanto</option>
+                                        <option value="Estonian">Estonian</option>
+                                        <option value="Finnish">Finnish</option>
+                                        <option value="French">French</option>
+                                        <option value="Frisian">Frisian</option>
+                                        <option value="Galician">Galician</option>
+                                        <option value="Georgian">Georgian</option>
+                                        <option value="German">German</option>
+                                        <option value="Greek">Greek</option>
+                                        <option value="Gujarati">Gujarati</option>
+                                        <option value="Haitian Creole">Haitian Creole</option>
+                                        <option value="Hausa">Hausa</option>
+                                        <option value="Hawaiian">Hawaiian</option>
+                                        <option value="Hebrew">Hebrew</option>
+                                        <option value="Hindi">Hindi</option>
+                                        <option value="Hmong">Hmong</option>
+                                        <option value="Hungarian">Hungarian</option>
+                                        <option value="Icelandic">Icelandic</option>
+                                        <option value="Igbo">Igbo</option>
+                                        <option value="Indonesian">Indonesian</option>
+                                        <option value="Irish">Irish</option>
+                                        <option value="Italian">Italian</option>
+                                        <option value="Japanese">Japanese</option>
+                                        <option value="Javanese">Javanese</option>
+                                        <option value="Kannada">Kannada</option>
+                                        <option value="Kazakh">Kazakh</option>
+                                        <option value="Khmer">Khmer</option>
+                                        <option value="Kinyarwanda">Kinyarwanda</option>
+                                        <option value="Korean">Korean</option>
+                                        <option value="Kurdish">Kurdish</option>
+                                        <option value="Kyrgyz">Kyrgyz</option>
+                                        <option value="Lao">Lao</option>
+                                        <option value="Latin">Latin</option>
+                                        <option value="Latvian">Latvian</option>
+                                        <option value="Lithuanian">Lithuanian</option>
+                                        <option value="Luxembourgish">Luxembourgish</option>
+                                        <option value="Macedonian">Macedonian</option>
+                                        <option value="Malagasy">Malagasy</option>
+                                        <option value="Malay">Malay</option>
+                                        <option value="Malayalam">Malayalam</option>
+                                        <option value="Maltese">Maltese</option>
+                                        <option value="Maori">Maori</option>
+                                        <option value="Marathi">Marathi</option>
+                                        <option value="Mongolian">Mongolian</option>
+                                        <option value="Myanmar (Burmese)">Myanmar (Burmese)</option>
+                                        <option value="Nepali">Nepali</option>
+                                        <option value="Norwegian">Norwegian</option>
+                                        <option value="Nyanja (Chichewa)">Nyanja (Chichewa)</option>
+                                        <option value="Odia (Oriya)">Odia (Oriya)</option>
+                                        <option value="Pashto">Pashto</option>
+                                        <option value="Persian">Persian</option>
+                                        <option value="Polish">Polish</option>
+                                        <option value="Portuguese">Portuguese</option>
+                                        <option value="Punjabi">Punjabi</option>
+                                        <option value="Romanian">Romanian</option>
+                                        <option value="Russian">Russian</option>
+                                        <option value="Samoan">Samoan</option>
+                                        <option value="Scots Gaelic">Scots Gaelic</option>
+                                        <option value="Serbian">Serbian</option>
+                                        <option value="Sesotho">Sesotho</option>
+                                        <option value="Shona">Shona</option>
+                                        <option value="Sindhi">Sindhi</option>
+                                        <option value="Sinhala">Sinhala</option>
+                                        <option value="Slovak">Slovak</option>
+                                        <option value="Slovenian">Slovenian</option>
+                                        <option value="Somali">Somali</option>
+                                        <option value="Spanish">Spanish</option>
+                                        <option value="Sundanese">Sundanese</option>
+                                        <option value="Swahili">Swahili</option>
+                                        <option value="Swedish">Swedish</option>
+                                        <option value="Tagalog (Filipino)">Tagalog (Filipino)</option>
+                                        <option value="Tajik">Tajik</option>
+                                        <option value="Tamil">Tamil</option>
+                                        <option value="Tatar">Tatar</option>
+                                        <option value="Telugu">Telugu</option>
+                                        <option value="Thai">Thai</option>
+                                        <option value="Turkish">Turkish</option>
+                                        <option value="Turkmen">Turkmen</option>
+                                        <option value="Ukrainian">Ukrainian</option>
+                                        <option value="Urdu">Urdu</option>
+                                        <option value="Uyghur">Uyghur</option>
+                                        <option value="Uzbek">Uzbek</option>
+                                        <option value="Vietnamese">Vietnamese</option>
+                                        <option value="Welsh">Welsh</option>
+                                        <option value="Xhosa">Xhosa</option>
+                                        <option value="Yiddish">Yiddish</option>
+                                        <option value="Yoruba">Yoruba</option>
+                                        <option value="Zulu">Zulu</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- Row 3: Vision OCR macOS Switch -->
+                            <div class="macos-row">
+                                <label class="macos-switch-label" for="ai-ocr-checkbox">
+                                    <span class="macos-row-label">
+                                        <span class="macos-label-title">Use Vision Model for OCR</span>
+                                        <span class="macos-row-hint">Enhances complex scans, dense tables, and low-contrast pages</span>
+                                    </span>
+                                    <input type="checkbox" id="ai-ocr-checkbox" class="macos-switch" role="switch">
+                                </label>
+                            </div>
+
+                            <!-- Conditional Row 4: Vision Model Selector -->
+                            <div id="vision-row" class="macos-row vision-row" style="display: none;">
+                                <div class="macos-row-label">
+                                    <label for="vision-model">OCR Vision Model</label>
+                                    <span class="macos-row-hint">Multimodal model for segment recognition</span>
+                                </div>
+                                <div class="macos-row-control control-group">
+                                    <select id="vision-model">
+                                        <option value="">Loading models…</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Converter Specific Controls (macOS System Settings Grouped Form) -->
+                    <div id="converter-controls" class="controls" style="display: none;">
+                        <div class="macos-group control-full">
+                            <div class="macos-row macos-row-split">
+                                <div class="split-col control-group">
+                                    <label for="size-input">Target Size Budget</label>
+                                    <div class="size-input-group">
+                                        <input type="number" id="size-input" value="200" min="1">
+                                        <select id="size-unit" aria-label="Target size unit">
+                                            <option value="KB" selected>KB</option>
+                                            <option value="MB">MB</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="split-col control-group">
+                                    <label for="format-select">Output Format</label>
+                                    <select id="format-select">
+                                        <option value="pdf" selected>PDF (Compress)</option>
+                                        <option value="jpg">JPG (Convert)</option>
+                                        <option value="png">PNG (Convert)</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <button type="button" id="start-btn" class="btn-primary" disabled>Start Translation</button>
+                </div>
+
+                <!-- Step 2: Glass-Box Pipeline Telemetry & Progress -->
+                <div class="progress-container" id="progress-section">
+                    <div class="progress-header">
+                        <div class="progress-stage">
+                            <span class="status-dot pulsing progress-live-dot" aria-hidden="true"></span>
+                            <span id="progress-stage-label">Pipeline Active</span>
+                        </div>
+                        <span id="progress-percent" class="progress-percent">0%</span>
+                    </div>
+
+                    <!-- Glass-Box Stage Telemetry Strip -->
+                    <ol id="pipeline-stages" class="pipeline-stages" aria-label="Processing pipeline stages"></ol>
+
+                    <div class="progress-bar-bg" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+                        aria-valuenow="0" id="progress-track">
+                        <div class="progress-bar-fill" id="progress-fill"></div>
+                    </div>
+                    <div class="status-text" id="status-text">Initializing...</div>
+                    <div id="ocr-fallback-notice" class="ocr-fallback-notice" style="display: none;"></div>
+                    <div class="progress-actions">
+                        <button type="button" id="cancel-btn" class="btn-cancel">Cancel</button>
+                    </div>
+                </div>
+
+                <!-- Step 3: Result -->
+                <div class="result-container" id="result-section">
+                    <div class="success-icon" aria-hidden="true">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M20 6 9 17l-5-5"></path>
+                        </svg>
+                    </div>
+                    <h3>Processed Successfully</h3>
+                    <p id="result-desc" class="result-desc">Your document is ready.</p>
+
+                    <div class="result-actions">
+                        <a id="result-link" href="#" target="_blank" rel="noopener noreferrer" class="btn-primary">View
+                            Result</a>
+                        <button type="button" id="finder-btn" class="btn-secondary">Show in Finder</button>
+                    </div>
+
+                    <button type="button" id="start-over-btn" class="btn-link">Process another document</button>
                 </div>
             </div>
 
-            <button id="start-btn" class="btn-primary" disabled>Translate</button>
         </div>
-
-        <!-- Step 2: Progress -->
-        <div class="progress-container" id="progress-section">
-            <div class="progress-bar-bg">
-                <div class="progress-bar-fill" id="progress-fill"></div>
-            </div>
-            <div class="status-text" id="status-text">Initializing...</div>
-            <div id="ocr-fallback-notice" class="ocr-fallback-notice" style="display:none;"></div>
-            <!-- F5.10: Cancel button -->
-            <button id="cancel-btn" class="btn-cancel">Cancel</button>
-        </div>
-
-        <!-- Step 3: Result -->
-        <div class="result-container" id="result-section">
-            <div class="success-icon">
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#48bb78" stroke-width="2">
-                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-                    <polyline points="22 4 12 14.01 9 11.01"></polyline>
-                </svg>
-            </div>
-            <h3>Processed Successfully!</h3>
-            <p id="result-desc">Your document is ready.</p>
-
-            <!-- Result Actions -->
-            <a id="result-link" href="#" target="_blank" class="btn-primary"
-                style="display: inline-block; text-decoration: none; margin-top: 1rem;">View Result</a>
-            <button id="finder-btn" class="btn-primary" style="background: #4a5568;">Show in Finder</button>
-            <br><br>
-            <button onclick="location.reload()"
-                style="background:none; border:none; color: var(--text-muted); cursor: pointer; text-decoration: underline;">Start
-                Over</button>
-        </div>
-
-    </div>
-
-    <script>
-        // WebSocket Heartbeat
-        let heartbeatWs = null;
-        let heartbeatInterval = null;
-
-        function setupWebSocket() {
-            const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-            heartbeatWs = new WebSocket(`${proto}://${window.location.host}/ws_heartbeat`);
-            heartbeatWs.onopen = () => {
-                heartbeatInterval = setInterval(() => {
-                    if (heartbeatWs && heartbeatWs.readyState === WebSocket.OPEN) heartbeatWs.send("ping");
-                }, 30000);
-            };
-            heartbeatWs.onclose = () => {
-                clearInterval(heartbeatInterval);
-                heartbeatInterval = null;
-            };
-            heartbeatWs.onerror = (err) => console.error("WebSocket error:", err);
-        }
-        setupWebSocket();
-
-        const dropZone = document.getElementById('drop-zone');
-        const fileInput = document.getElementById('file-input');
-        const fileNameDisplay = document.getElementById('file-name');
-        const startBtn = document.getElementById('start-btn');
-        const startupWarningBanner = document.getElementById('startup-warning-banner');
-
-        const startupInfoPromise = fetch('/api/startup-info')
-            .then(async (res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
-            .catch((err) => { console.warn('[startup-info] failed:', err); return null; });
-
-        let selectedFile = null;
-        let jobId = null;
-        let currentMode = null;
-        let startupWarningDismissed = false;
-        let activeInterval = null;
-        let _pendingFolderResolve = null; // F5.6: folder fallback promise
-
-        // F5.2: Error panel helpers
-        function showError(msg, showRetry, showDefault) {
-            document.getElementById('error-message').textContent = msg;
-            document.getElementById('error-retry-btn').style.display = showRetry ? 'inline-block' : 'none';
-            document.getElementById('error-default-btn').style.display = showDefault ? 'inline-block' : 'none';
-            document.getElementById('error-panel').style.display = 'block';
-        }
-        function hideError() { document.getElementById('error-panel').style.display = 'none'; }
-
-        document.getElementById('error-retry-btn').addEventListener('click', () => {
-            hideError();
-            startBtn.disabled = false;
-            startBtn.textContent = getBtnLabel();
-        });
-        document.getElementById('error-dismiss-btn').addEventListener('click', hideError);
-
-        // F5.6: folder fallback — resolve pending promise when user clicks "Use default"
-        document.getElementById('error-default-btn').addEventListener('click', () => {
-            hideError();
-            if (_pendingFolderResolve) { _pendingFolderResolve(null); _pendingFolderResolve = null; }
-        });
-
-        document.getElementById('dismiss-startup-warning').addEventListener('click', () => {
-            startupWarningDismissed = true;
-            startupWarningBanner.style.display = 'none';
-        });
-
-        document.getElementById('translate-model').addEventListener('change', updateStartBtn);
-
-        startupInfoPromise.then((si) => {
-            if (si?.large_model_warning && !startupWarningDismissed) startupWarningBanner.style.display = 'flex';
-        });
-
-        // F5.7: Centralized button labels
-        function getBtnLabel() {
-            if (currentMode === 'translator') return 'Start Translation';
-            if (currentMode === 'converter') return 'Start Conversion';
-            return 'Start';
-        }
-
-        // F5.7: Reset file state on navigation
-        function resetFileState() {
-            selectedFile = null;
-            fileNameDisplay.textContent = '';
-            fileNameDisplay.style.display = 'none';
-            startBtn.disabled = true;
-            startBtn.title = '';
-            fileInput.value = '';
-            hideError();
-            if (ollamaStatusInterval) {
-                clearInterval(ollamaStatusInterval);
-                ollamaStatusInterval = null;
-            }
-            if (ollamaStatusEl) ollamaStatusEl.style.display = 'none';
-        }
-
-        function navigateTo(mode) {
-            const landing = document.getElementById('landing-page');
-            const header = document.getElementById('feature-header');
-            const upload = document.getElementById('upload-section');
-            const title = document.getElementById('feature-title');
-
-            document.getElementById('result-section').style.display = 'none';
-            document.getElementById('progress-section').style.display = 'none';
-            resetFileState(); // F5.7
-
-            if (mode === 'landing') {
-                landing.style.display = 'block';
-                header.style.display = 'none';
-                upload.style.display = 'none';
-                currentMode = null;
-            } else {
-                landing.style.display = 'none';
-                header.style.display = 'block';
-                upload.style.display = 'block';
-                currentMode = mode;
-
-                const transControls = document.getElementById('translator-controls');
-                const convControls = document.getElementById('converter-controls');
-
-                if (mode === 'translator') {
-                    title.textContent = "PDF Translator";
-                    transControls.style.display = 'grid';
-                    convControls.style.display = 'none';
-                    loadModels();
-                    pollOllamaStatus();
-                } else {
-                    title.textContent = "PDF Converter";
-                    transControls.style.display = 'none';
-                    convControls.style.display = 'grid';
-                }
-                startBtn.textContent = getBtnLabel(); // F5.7
-            }
-        }
-
-        // Ollama status banner
-        const ollamaStatusEl = document.getElementById('ollama-status');
-        let ollamaStatusInterval = null;
-        let ollamaReady = false;
-
-        function updateStatusBanner(state, detail, extra) {
-            if (!ollamaStatusEl) return;
-            ollamaStatusEl.style.display = 'flex';
-            ollamaStatusEl.className = 'ollama-status-banner';
-
-            let icon = '';
-            let html = '';
-
-            switch (state) {
-                case 'checking':
-                    ollamaStatusEl.classList.add('checking');
-                    icon = '<span class="status-dot pulsing" style="background:#3182ce;"></span>';
-                    html = detail || 'Connecting to Ollama...';
-                    break;
-                case 'ensuring_model':
-                    ollamaStatusEl.classList.add('checking');
-                    icon = '<span class="status-dot pulsing" style="background:#3182ce;"></span>';
-                    html = detail || 'Checking models...';
-                    break;
-                case 'ollama_missing':
-                    ollamaStatusEl.classList.add('error');
-                    icon = '&#10060;';
-                    html = 'Ollama is not running. <a href="https://ollama.com/download" target="_blank" '
-                        + 'style="color:inherit;font-weight:600;">Install Ollama</a> and start it, then reload.';
-                    ollamaReady = false;
-                    updateStartBtn();
-                    break;
-                case 'models_missing':
-                    ollamaStatusEl.classList.add('warning');
-                    icon = '&#9888;&#65039;';
-                    const missing = (extra || detail || '').replace('Missing: ', '');
-                    const models = missing.split(',').map(m => m.trim()).filter(Boolean);
-                    let btns = models.map(m =>
-                        `<button class="pull-btn" onclick="pullModel('${m}', this)">Pull ${m}</button>`
-                    ).join(' ');
-                    html = `Models not found: <strong>${missing}</strong> ${btns}`;
-                    ollamaReady = false;
-                    updateStartBtn();
-                    break;
-                case 'ready':
-                    ollamaStatusEl.classList.add('ready');
-                    icon = '&#9989;';
-                    html = 'All models ready';
-                    ollamaReady = true;
-                    updateStartBtn();
-                    setTimeout(() => {
-                        ollamaStatusEl.style.display = 'none';
-                    }, 3000);
-                    break;
-                default:
-                    ollamaStatusEl.classList.add('checking');
-                    icon = '<span class="status-dot pulsing" style="background:#a0aec0;"></span>';
-                    html = detail || 'Initializing...';
-            }
-            ollamaStatusEl.querySelector('.status-icon').innerHTML = icon;
-            ollamaStatusEl.querySelector('.status-text').innerHTML = html;
-        }
-
-        function pollOllamaStatus() {
-            if (ollamaStatusInterval) return;
-            updateStatusBanner('checking', 'Connecting to Ollama...');
-            ollamaStatusInterval = setInterval(async () => {
-                try {
-                    const res = await fetch('/api/ollama-status');
-                    const data = await res.json();
-                    updateStatusBanner(data.status, data.detail, data.missing);
-                    if (data.status === 'ready' || data.status === 'ollama_missing') {
-                        clearInterval(ollamaStatusInterval);
-                        ollamaStatusInterval = null;
-                    }
-                } catch (e) {
-                    console.warn('[ollama-status] poll failed:', e);
-                }
-            }, 1500);
-        }
-
-        async function pullModel(modelName, btn) {
-            if (btn) { btn.disabled = true; btn.textContent = 'Pulling...'; }
-            try {
-                await fetch('/api/pull-model', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ model: modelName }),
-                });
-                // Poll pull status
-                const pullInterval = setInterval(async () => {
-                    try {
-                        const res = await fetch(`/api/pull-status/${encodeURIComponent(modelName)}`);
-                        const data = await res.json();
-                        if (data.status === 'done') {
-                            clearInterval(pullInterval);
-                            if (btn) { btn.textContent = 'Done!'; }
-                            loadModels();
-                            // Re-check overall status
-                            const sr = await fetch('/api/ollama-status');
-                            const sd = await sr.json();
-                            updateStatusBanner(sd.status, sd.detail, sd.missing);
-                        } else if (data.status === 'failed') {
-                            clearInterval(pullInterval);
-                            if (btn) { btn.disabled = false; btn.textContent = `Retry ${modelName}`; }
-                            updateStatusBanner('warning', data.detail || `Failed to pull ${modelName}`);
-                        }
-                    } catch (e) {
-                        console.warn('[pull-status] poll error:', e);
-                    }
-                }, 2000);
-            } catch (e) {
-                console.error('[pullModel] failed:', e);
-                if (btn) { btn.disabled = false; btn.textContent = `Retry ${modelName}`; }
-            }
-        }
-
-        // Smart Start button: disable when no valid model selected
-        function updateStartBtn() {
-            if (!selectedFile) { startBtn.disabled = true; return; }
-            if (currentMode !== 'translator') { startBtn.disabled = false; return; }
-            const translateSel = document.getElementById('translate-model');
-            const val = translateSel ? translateSel.value : '';
-            startBtn.disabled = !val;
-            if (!val) {
-                startBtn.title = 'No translation model available';
-            } else {
-                startBtn.title = '';
-            }
-        }
-
-        // F5.5: Role-filtered model loading
-        async function loadModels() {
-            const translateSel = document.getElementById('translate-model');
-            const visionSel = document.getElementById('vision-model');
-            translateSel.innerHTML = '<option value="">Loading…</option>';
-            visionSel.innerHTML = '<option value="">Loading…</option>';
-
-            try {
-                const [transRes, visionRes] = await Promise.all([
-                    fetch('/api/models?role=translation'),
-                    fetch('/api/models?role=vision'),
-                ]);
-                const transModels = ((await transRes.json()).models) || [];
-                const visionModels = ((await visionRes.json()).models) || [];
-
-                translateSel.innerHTML = transModels.length
-                    ? transModels.map(m => `<option value="${m.name}">${m.name}</option>`).join('')
-                    : '<option value="">No translation models</option>';
-
-                visionSel.innerHTML = visionModels.length
-                    ? visionModels.map(m => `<option value="${m.name}">${m.name}</option>`).join('')
-                    : '<option value="">No vision models</option>';
-
-                const si = await startupInfoPromise;
-                const rec = si?.recommended_model || '';
-                if (rec && transModels.some(m => m.name === rec)) translateSel.value = rec;
-
-                const vDef = visionModels.find(m => m.name && m.name.toLowerCase().includes('glm-ocr'));
-                if (vDef) visionSel.value = vDef.name;
-
-                if (si?.large_model_warning && !startupWarningDismissed) startupWarningBanner.style.display = 'flex';
-
-                updateStartBtn();
-            } catch (e) {
-                console.error('[loadModels] failed:', e);
-                translateSel.innerHTML = '<option value="">Error loading models</option>';
-                visionSel.innerHTML = '<option value="">Error loading models</option>';
-                updateStartBtn();
-            }
-        }
-
-        function toggleVisionRow() {
-            document.getElementById('vision-row').style.display =
-                document.getElementById('ai-ocr-checkbox').checked ? 'block' : 'none';
-        }
-
-        // F5.1: File validation with extension fallback + 50MB check
-        const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
-        const ALLOWED_EXTS = ['pdf', 'jpg', 'jpeg', 'png', 'txt'];
-        const ALLOWED_MIMES = ['application/pdf', 'image/jpeg', 'image/png', 'text/plain'];
-
-        dropZone.addEventListener('click', () => fileInput.click());
-        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
-        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
-        dropZone.addEventListener('drop', (e) => {
-            e.preventDefault(); dropZone.classList.remove('dragover');
-            if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
-        });
-        fileInput.addEventListener('change', () => { if (fileInput.files.length) handleFile(fileInput.files[0]); });
-
-        function handleFile(file) {
-            const ext = file.name.split('.').pop().toLowerCase();
-            const mimeOk = file.type ? ALLOWED_MIMES.includes(file.type) : ALLOWED_EXTS.includes(ext);
-            if (!mimeOk && !ALLOWED_EXTS.includes(ext)) {
-                showError('Please upload a PDF, image (JPG/PNG), or TXT file.');
-                return;
-            }
-            if (file.size > MAX_UPLOAD_BYTES) {
-                showError('File too large. Maximum size is 50 MB.');
-                return;
-            }
-            hideError();
-            selectedFile = file;
-            fileNameDisplay.textContent = `Selected: ${file.name}`;
-            fileNameDisplay.style.display = 'block';
-            updateStartBtn();
-        }
-
-        // F5.6: choose_folder with fallback to default output folder
-        async function chooseFolder() {
-            try {
-                const res = await fetch('/choose_folder');
-                const data = await res.json();
-                if (!res.ok || data.error || data.detail) {
-                    const msg = data.error || data.detail || 'Folder selection failed';
-                    if (msg === 'Selection cancelled') {
-                        return await offerDefaultFolder('Folder selection was cancelled.');
-                    }
-                    return await offerDefaultFolder(`Folder picker error: ${msg}`);
-                }
-                return data.path;
-            } catch (e) {
-                return await offerDefaultFolder('Folder picker unavailable.');
-            }
-        }
-
-        function offerDefaultFolder(reason) {
-            return new Promise((resolve) => {
-                _pendingFolderResolve = resolve;
-                showError(
-                    `${reason} Use the default output folder, or dismiss to cancel.`,
-                    false,
-                    true,
-                );
-                // "Dismiss" cancels the whole flow
-                const origDismiss = document.getElementById('error-dismiss-btn').onclick;
-                document.getElementById('error-dismiss-btn').onclick = () => {
-                    hideError();
-                    _pendingFolderResolve = null;
-                    document.getElementById('error-dismiss-btn').onclick = origDismiss;
-                    resolve('__CANCELLED__');
-                };
-            });
-        }
-
-        // F5.10: Cancel button
-        document.getElementById('cancel-btn').addEventListener('click', async () => {
-            if (!jobId) return;
-            try {
-                await fetch(`/cancel/${jobId}`, { method: 'POST' });
-                if (activeInterval) { clearInterval(activeInterval); activeInterval = null; }
-                document.getElementById('progress-section').style.display = 'none';
-                document.getElementById('upload-section').style.display = 'block';
-                showError('Job cancelled.');
-            } catch (e) {
-                console.error('Cancel failed:', e);
-            }
-        });
-
-        // Start Process
-        startBtn.addEventListener('click', async () => {
-            if (!selectedFile) return;
-            hideError();
-            startBtn.disabled = true;
-            startBtn.textContent = 'Uploading...';
-
-            // Reset OCR fallback notice
-            document.getElementById('ocr-fallback-notice').style.display = 'none';
-
-            try {
-                // Step 1: Upload
-                const formData = new FormData();
-                formData.append('file', selectedFile);
-                const uploadRes = await fetch('/upload', { method: 'POST', body: formData });
-                const uploadData = await uploadRes.json();
-                if (!uploadRes.ok) throw new Error(uploadData.detail || 'Upload failed');
-
-                // Step 2: F5.6 folder picker with fallback
-                startBtn.textContent = 'Choose save location...';
-                const outputPath = await chooseFolder();
-                if (outputPath === '__CANCELLED__') {
-                    startBtn.disabled = false;
-                    startBtn.textContent = getBtnLabel();
-                    return;
-                }
-
-                startBtn.textContent = 'Starting...';
-
-                // Step 3: Start job
-                let url, params;
-                if (currentMode === 'translator') {
-                    const visionModel = document.getElementById('ai-ocr-checkbox').checked
-                        ? document.getElementById('vision-model').value : 'glm-ocr:latest';
-                    const translateModel = document.getElementById('translate-model').value;
-                    const lang = document.getElementById('lang-select').value;
-                    const sourceLang = document.getElementById('source-lang-select').value; // F5.9
-                    const useAiOcr = document.getElementById('ai-ocr-checkbox').checked;
-                    params = new URLSearchParams({
-                        filename: uploadData.filename,
-                        saved_path: uploadData.saved_path,
-                        lang,
-                        model: translateModel,
-                        vision_model: visionModel,
-                        use_ai_ocr: useAiOcr,
-                        source_lang: sourceLang, // F5.9
-                    });
-                    if (outputPath) params.append('output_path', outputPath);
-                    url = `/process?${params}`;
-                } else {
-                    const size = document.getElementById('size-input').value + document.getElementById('size-unit').value;
-                    const format = document.getElementById('format-select').value;
-                    params = new URLSearchParams({
-                        filename: uploadData.filename,
-                        saved_path: uploadData.saved_path,
-                        target_size: size,
-                        output_format: format,
-                    });
-                    if (outputPath) params.append('output_path', outputPath);
-                    url = `/convert?${params}`;
-                }
-
-                const processRes = await fetch(url, { method: 'POST' });
-                const processData = await processRes.json();
-                if (!processRes.ok) {
-                    showError(processData.detail || processData.message || 'An error occurred.', true);
-                    startBtn.disabled = false;
-                    startBtn.textContent = getBtnLabel();
-                    return;
-                }
-
-                jobId = processData.job_id;
-                document.getElementById('upload-section').style.display = 'none';
-                document.getElementById('progress-section').classList.add('active');
-                document.getElementById('progress-section').style.display = 'block';
-                pollStatus();
-
-            } catch (e) {
-                console.error(e);
-                showError('Error starting process: ' + e, true);
-                startBtn.disabled = false;
-                startBtn.textContent = getBtnLabel();
-            }
-        });
-
-        // F5.4: Poll with failure limit + undefined progress guard
-        function pollStatus() {
-            if (!jobId) return;
-            let failureCount = 0;
-            const MAX_FAILURES = 5;
-
-            activeInterval = setInterval(async () => {
-                try {
-                    const res = await fetch(`/status/${jobId}`);
-                    if (res.status === 404) {
-                        clearInterval(activeInterval); activeInterval = null;
-                        showError('Job lost — server may have restarted.');
-                        return;
-                    }
-                    if (!res.ok) {
-                        if (++failureCount >= MAX_FAILURES) {
-                            clearInterval(activeInterval); activeInterval = null;
-                            showError('Lost connection to server. Please retry.', true);
-                        }
-                        return;
-                    }
-                    failureCount = 0;
-                    const data = await res.json();
-
-                    document.getElementById('progress-fill').style.width = `${data.progress ?? 0}%`;
-                    document.getElementById('status-text').textContent = data.message;
-
-                    // Show OCR fallback notice if applicable
-                    const ocrNotice = document.getElementById('ocr-fallback-notice');
-                    if (data.ocr_fallback_count && data.ocr_fallback_count > 0) {
-                        ocrNotice.textContent = `${data.ocr_fallback_count} segment(s) used Tesseract fallback — AI OCR model may be unavailable`;
-                        ocrNotice.style.display = 'block';
-                    }
-
-                    if (data.status === 'completed') {
-                        clearInterval(activeInterval); activeInterval = null;
-                        showResult(data);
-                    } else if (data.status === 'failed') {
-                        clearInterval(activeInterval); activeInterval = null;
-                        showError('Processing failed: ' + (data.message || 'Unknown error'), true);
-                    } else if (data.status === 'cancelled') {
-                        clearInterval(activeInterval); activeInterval = null;
-                        showError('Job was cancelled.');
-                    }
-                } catch (e) {
-                    if (++failureCount >= MAX_FAILURES) {
-                        clearInterval(activeInterval); activeInterval = null;
-                        showError('Lost connection to server. Please retry.', true);
-                    }
-                }
-            }, 1000);
-        }
-
-        function showResult(data) {
-            document.getElementById('progress-section').style.display = 'none';
-            const resDiv = document.getElementById('result-section');
-            resDiv.classList.add('active');
-            resDiv.style.display = 'block';
-
-            const linkBtn = document.getElementById('result-link');
-            if (currentMode === 'translator') {
-                linkBtn.textContent = "View Report In Browser";
-                document.getElementById('result-desc').textContent = "Your document has been translated.";
-            } else {
-                linkBtn.textContent = "Download / View File";
-                let desc = "Conversion Complete.";
-                if (data.stats) desc += ` Reduced to ${data.stats.compressed} (${data.stats.reduction})`;
-                document.getElementById('result-desc').textContent = desc;
-            }
-            linkBtn.href = data.result_url;
-            document.getElementById('finder-btn').onclick = () => {
-                if (jobId) fetch(`/open_output_folder/${jobId}`, { method: 'POST' });
-            };
-        }
-    </script>
-
-    <script>
-        // --- First-Run Setup Wizard ---
-        let _setupInterval = null;
-
-        async function setupCheck() {
-            try {
-                const res = await fetch('/api/system-check');
-                const data = await res.json();
-                if (data.all_ok) {
-                    document.getElementById('setup-wizard').style.display = 'none';
-                    return;
-                }
-                _renderSetupStatus(data);
-                document.getElementById('setup-wizard').style.display = 'flex';
-            } catch (e) {
-                console.warn('[setup] check failed:', e);
-            }
-        }
-
-        function _renderSetupStatus(data) {
-            _setItem('tesseract',
-                data.tesseract.installed,
-                data.tesseract.detail);
-            _setItem('ollama',
-                data.ollama.running,
-                data.ollama.detail);
-
-            const modelNames = Object.keys(data.models || {});
-            const allPulled = modelNames.every(m => data.models[m].pulled);
-            const modelDetail = modelNames
-                .map(m => m + ': ' + (data.models[m].pulled ? 'ready' : 'missing'))
-                .join(', ');
-            _setItem('models', allPulled, modelDetail || 'Ollama not running');
-        }
-
-        function _setItem(comp, ok, detail) {
-            const icon = document.querySelector(`.setup-icon[data-comp="${comp}"]`);
-            const det = document.getElementById('sd-' + comp);
-            const btn = document.querySelector(`.setup-action-btn[data-comp="${comp}"]`);
-            if (icon) icon.innerHTML = ok ? '&#9989;' : '&#10060;';
-            if (det) det.textContent = detail || '';
-            if (btn) {
-                btn.style.display = ok ? 'none' : '';
-                btn.disabled = false;
-                btn.textContent = comp === 'models' ? 'Pull' : 'Install';
-            }
-        }
-
-        async function setupInstall(component, btn) {
-            if (btn) { btn.disabled = true; btn.textContent = 'Working...'; }
-            const allBtn = document.getElementById('setup-install-all-btn');
-            if (component === 'all' && allBtn) {
-                allBtn.disabled = true; allBtn.textContent = 'Installing...';
-            }
-            document.getElementById('setup-progress-area').style.display = 'block';
-            document.getElementById('setup-manual').style.display = 'none';
-
-            try {
-                await fetch('/api/setup/install', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({component})
-                });
-            } catch (e) {
-                console.warn('[setup] install request failed:', e);
-                return;
-            }
-
-            _setupInterval = setInterval(async () => {
-                try {
-                    const res = await fetch('/api/setup/progress');
-                    const p = await res.json();
-                    const fill = document.getElementById('setup-progress-fill');
-                    const txt = document.getElementById('setup-progress-text');
-                    if (fill) fill.style.width = p.percent + '%';
-                    if (txt) txt.textContent = p.step || '';
-
-                    if (p.done) {
-                        clearInterval(_setupInterval);
-                        _setupInterval = null;
-
-                        const result = p.result || {};
-                        // Check for manual_cmd fallback
-                        const manualCmd = _findManualCmd(result);
-                        if (manualCmd) {
-                            document.getElementById('setup-manual').style.display = 'block';
-                            document.getElementById('setup-manual-cmd').textContent = manualCmd;
-                        }
-
-                        // Refresh status
-                        await setupCheck();
-                        if (allBtn) { allBtn.disabled = false; allBtn.textContent = 'Install All'; }
-
-                        // If all ok now, auto-dismiss after 2s
-                        const recheck = await fetch('/api/system-check');
-                        const recheckData = await recheck.json();
-                        if (recheckData.all_ok) {
-                            document.getElementById('setup-progress-text').textContent = 'All set!';
-                            setTimeout(() => {
-                                document.getElementById('setup-wizard').style.display = 'none';
-                            }, 1500);
-                        }
-                    }
-                } catch (e) {
-                    console.warn('[setup] progress poll failed:', e);
-                }
-            }, 1000);
-        }
-
-        function _findManualCmd(result) {
-            if (result.manual_cmd) return result.manual_cmd;
-            if (result.results) {
-                for (const v of Object.values(result.results)) {
-                    if (v && v.manual_cmd) return v.manual_cmd;
-                }
-            }
-            return null;
-        }
-
-        async function setupRecheck() {
-            document.getElementById('setup-manual').style.display = 'none';
-            await setupCheck();
-        }
-
-        function setupSkip() {
-            document.getElementById('setup-wizard').style.display = 'none';
-        }
-
-        // Run setup check on page load
-        setupCheck();
-    </script>
+    </main>
 
 </body>
 

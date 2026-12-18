@@ -2,19 +2,20 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import concurrent.futures
+import html
 import json
 import logging
-import multiprocessing
+import math
 import os
 import re
 import shutil
 import tempfile
 import time
 import traceback
+import unicodedata
 from pathlib import Path
 from typing import Any
-
-from tqdm import tqdm
 
 from loctran.exceptions import DependencyError, ExtractionError
 
@@ -60,14 +61,38 @@ POSSIBLE_TESSERACT_PATHS = [
 # F1.12: shared Ollama request timeout (seconds)
 _OLLAMA_TIMEOUT = int(os.getenv("LOCTRAN_OLLAMA_TIMEOUT", "120"))
 
-# F1.2: ISO 639-1/BCP-47 → Tesseract language code mapping
+# F1.2: ISO 639-1/BCP-47 & display-name → Tesseract language code mapping
 TESSERACT_LANG_MAP: dict[str, str] = {
     "ja": "jpn",
+    "zh": "chi_sim",
     "zh-cn": "chi_sim",
+    "zh-hans": "chi_sim",
     "zh-tw": "chi_tra",
+    "zh-hant": "chi_tra",
     "ko": "kor",
     "ar": "ara",
     "hi": "hin",
+    "bn": "ben",
+    "ta": "tam",
+    "te": "tel",
+    "ml": "mal",
+    "kn": "kan",
+    "gu": "guj",
+    "pa": "pan",
+    "or": "ori",
+    "si": "sin",
+    "my": "mya",
+    "km": "khm",
+    "lo": "lao",
+    "ka": "kat",
+    "hy": "hye",
+    "am": "amh",
+    "mr": "mar",
+    "ne": "nep",
+    "ur": "urd",
+    "he": "heb",
+    "iw": "heb",
+    "el": "ell",
     "ru": "rus",
     "fr": "fra",
     "de": "deu",
@@ -85,8 +110,94 @@ TESSERACT_LANG_MAP: dict[str, str] = {
     "da": "dan",
     "fi": "fin",
     "nb": "nor",
+    "no": "nor",
+    "id": "ind",
+    "fa": "fas",
     "en": "eng",
 }
+
+_DISPLAY_LANG_TO_TESSERACT: dict[str, str] = {
+    "arabic": "ara",
+    "amharic": "amh",
+    "armenian": "hye",
+    "bengali": "ben",
+    "burmese": "mya",
+    "chinese": "chi_sim",
+    "chinese (simplified)": "chi_sim",
+    "simplified chinese": "chi_sim",
+    "chinese (traditional)": "chi_tra",
+    "traditional chinese": "chi_tra",
+    "czech": "ces",
+    "danish": "dan",
+    "dutch": "nld",
+    "english": "eng",
+    "finnish": "fin",
+    "french": "fra",
+    "georgian": "kat",
+    "german": "deu",
+    "greek": "ell",
+    "gujarati": "guj",
+    "hebrew": "heb",
+    "hindi": "hin",
+    "indonesian": "ind",
+    "italian": "ita",
+    "japanese": "jpn",
+    "kannada": "kan",
+    "khmer": "khm",
+    "korean": "kor",
+    "lao": "lao",
+    "malayalam": "mal",
+    "marathi": "mar",
+    "nepali": "nep",
+    "norwegian": "nor",
+    "odia": "ori",
+    "oriya": "ori",
+    "persian": "fas",
+    "polish": "pol",
+    "portuguese": "por",
+    "punjabi": "pan",
+    "russian": "rus",
+    "sinhala": "sin",
+    "sinhalese": "sin",
+    "spanish": "spa",
+    "swedish": "swe",
+    "tamil": "tam",
+    "telugu": "tel",
+    "thai": "tha",
+    "turkish": "tur",
+    "ukrainian": "ukr",
+    "urdu": "urd",
+    "vietnamese": "vie",
+}
+
+_OSD_SCRIPT_TO_TESSERACT: dict[str, str] = {
+    "Devanagari": "hin",
+    "Arabic": "ara",
+    "Han": "chi_sim",
+    "Japanese": "jpn",
+    "Hangul": "kor",
+    "Cyrillic": "rus",
+    "Bengali": "ben",
+    "Tamil": "tam",
+    "Telugu": "tel",
+    "Malayalam": "mal",
+    "Kannada": "kan",
+    "Gujarati": "guj",
+    "Gurmukhi": "pan",
+    "Oriya": "ori",
+    "Sinhala": "sin",
+    "Myanmar": "mya",
+    "Khmer": "khm",
+    "Lao": "lao",
+    "Georgian": "kat",
+    "Armenian": "hye",
+    "Ethiopic": "amh",
+    "Thai": "tha",
+    "Hebrew": "heb",
+    "Greek": "ell",
+}
+
+_KNOWN_TESSERACT_CODES: frozenset[str] = frozenset(TESSERACT_LANG_MAP.values())
 
 
 def _missing_dependency_error(module_name: str, extra_name: str) -> DependencyError:
@@ -153,11 +264,20 @@ def _get_pillow_image() -> Any:
     return Image
 
 
+_OLLAMA_CLIENTS: dict[tuple[str, int], Any] = {}
+
+
 def _get_ollama_client(timeout: int | None = None) -> Any:
-    """Return an ollama.Client with an explicit request timeout (F1.12/F3.1)."""
+    """Return a cached ollama.Client with an explicit request timeout (F1.12/F3.1)."""
     ollama = _get_ollama()
     t = timeout if timeout is not None else _OLLAMA_TIMEOUT
-    return ollama.Client(timeout=t)
+    key = (os.getenv("OLLAMA_HOST", ""), t)
+    cached = _OLLAMA_CLIENTS.get(key)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] is ollama:
+        return cached[1]
+    client = ollama.Client(timeout=t)
+    _OLLAMA_CLIENTS[key] = (ollama, client)
+    return client
 
 
 def _configure_tesseract_path() -> Any:
@@ -199,8 +319,27 @@ def _get_tesseract_langs() -> set[str]:
 
 
 def _iso_to_tesseract_lang(iso_code: str) -> str | None:
-    """Map an ISO 639-1 / langdetect code to a Tesseract language code."""
-    normalized = iso_code.lower().replace("_", "-")
+    """Map an ISO 639-1 code, display language name, Tesseract code, or '+'-joined combo."""
+    raw = iso_code.strip().lower()
+    if not raw:
+        return None
+    if "+" in raw:
+        parts = [p.strip() for p in raw.split("+") if p.strip()]
+        if not parts:
+            return None
+        mapped_parts: list[str] = []
+        for part in parts:
+            mp = _iso_to_tesseract_lang(part)
+            if mp is None:
+                return None
+            if mp not in mapped_parts:
+                mapped_parts.append(mp)
+        return "+".join(mapped_parts)
+    if raw in _DISPLAY_LANG_TO_TESSERACT:
+        return _DISPLAY_LANG_TO_TESSERACT[raw]
+    if raw in _KNOWN_TESSERACT_CODES:
+        return raw
+    normalized = raw.replace("_", "-")
     if normalized in TESSERACT_LANG_MAP:
         return TESSERACT_LANG_MAP[normalized]
     # Try prefix match (e.g. "zh" → chi_sim)
@@ -208,12 +347,495 @@ def _iso_to_tesseract_lang(iso_code: str) -> str | None:
     return TESSERACT_LANG_MAP.get(prefix)
 
 
-def rasterize_pdf(pdf_path: "str | Path", output_dir: Path) -> "list[str]":
+def _with_english_bilingual(mapped: str, installed: set[str]) -> str:
+    """Combine a non-English Tesseract pack with +eng when eng is installed."""
+    if mapped != "eng" and "eng" in installed and "+" not in mapped:
+        return f"{mapped}+eng"
+    return mapped
+
+
+def _get_pdfium_page_size(page: Any) -> tuple[float, float]:
+    """Return (width, height) in PDF points from a pypdfium2 PdfPage or mock."""
+    get_size = getattr(page, "get_size", None)
+    if callable(get_size):
+        sz = get_size()
+        if (
+            isinstance(sz, tuple)
+            and len(sz) == 2
+            and isinstance(sz[0], (int, float))
+            and isinstance(sz[1], (int, float))
+        ):
+            return float(sz[0]), float(sz[1])
+    get_w = getattr(page, "get_width", None)
+    get_h = getattr(page, "get_height", None)
+    if callable(get_w) and callable(get_h):
+        pw, ph = get_w(), get_h()
+        if isinstance(pw, (int, float)) and isinstance(ph, (int, float)):
+            return float(pw), float(ph)
+    return float(getattr(page, "width", 612.0)), float(getattr(page, "height", 792.0))
+
+
+def _get_char_font_size(textpage: Any, idx: int) -> float:
+    """Resolve character font size in PDF points from a PdfTextPage or mock."""
+    fn = getattr(textpage, "get_font_size", None)
+    if callable(fn):
+        try:
+            val = fn(idx)
+            if isinstance(val, (int, float)) and val > 0:
+                return float(val)
+        except Exception:
+            pass
+    get_textobj = getattr(textpage, "get_textobj", None)
+    if callable(get_textobj):
+        try:
+            tobj = get_textobj(idx)
+            if tobj is not None and hasattr(tobj, "get_font_size"):
+                raw_fs = tobj.get_font_size()
+                if isinstance(raw_fs, (int, float)) and raw_fs > 0:
+                    fs = float(raw_fs)
+                    get_mat = getattr(tobj, "get_matrix", None)
+                    if callable(get_mat):
+                        mat = get_mat()
+                        mc = getattr(mat, "c", None)
+                        md = getattr(mat, "d", None)
+                        if isinstance(mc, (int, float)) and isinstance(
+                            md, (int, float)
+                        ):
+                            mscale = math.hypot(float(mc), float(md))
+                            if mscale > 0:
+                                fs *= mscale
+                    return fs
+        except Exception:
+            pass
+    try:
+        pdfium = _get_pdfium()
+        raw = getattr(pdfium, "raw", None)
+        if raw is not None and hasattr(raw, "FPDFText_GetFontSize"):
+            val = raw.FPDFText_GetFontSize(textpage, idx)
+            if isinstance(val, (int, float)) and val > 0:
+                return float(val)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _extract_digital_words_pdfium(
+    page: Any, pdf_w: float, pdf_h: float
+) -> tuple[
+    str,
+    list[dict[str, Any]],
+    list[tuple[float, float, float, float, float]],
+]:
+    """Extract full text, word dicts, and per-char boxes using native pypdfium2."""
+    textpage = page.get_textpage()
+    try:
+        full_text = textpage.get_text_range() or ""
+        raw_count = textpage.count_chars()
+        n_chars = (
+            int(raw_count) if isinstance(raw_count, (int, float)) else len(full_text)
+        )
+        if n_chars <= 0 and full_text:
+            n_chars = len(full_text)
+
+        direct_index = len(full_text) == n_chars
+        page_chars: list[tuple[float, float, float, float, float]] = []
+        words: list[dict[str, Any]] = []
+        cur_chars: list[tuple[str, float, float, float, float, float, float]] = []
+
+        def _flush_word() -> None:
+            if not cur_chars:
+                return
+            w_text = "".join(c[0] for c in cur_chars)
+            w_x0 = min(c[1] for c in cur_chars)
+            w_x1 = max(c[2] for c in cur_chars)
+            w_top = min(c[3] for c in cur_chars)
+            w_bottom = max(c[4] for c in cur_chars)
+            sizes = sorted(c[6] for c in cur_chars if c[6] > 0)
+            word_entry: dict[str, Any] = {
+                "text": w_text,
+                "x0": w_x0,
+                "x1": w_x1,
+                "top": w_top,
+                "bottom": w_bottom,
+                "height": w_bottom - w_top,
+            }
+            if sizes:
+                word_entry["size"] = sizes[len(sizes) // 2]
+            words.append(word_entry)
+            cur_chars.clear()
+
+        for idx in range(n_chars):
+            if direct_index:
+                ch = full_text[idx]
+            else:
+                try:
+                    ch = textpage.get_text_range(idx, 1)
+                except TypeError:
+                    ch = full_text[idx] if idx < len(full_text) else ""
+
+            if not ch or ch.isspace() or ch in ("\x00", "\ufffe", "\uffff"):
+                _flush_word()
+                continue
+
+            try:
+                cbox = textpage.get_charbox(idx, loose=True)
+            except TypeError:
+                cbox = textpage.get_charbox(idx)
+            left, bottom_pdf, right, top_pdf = cbox
+            x0 = min(float(left), float(right))
+            x1 = max(float(left), float(right))
+            top = float(pdf_h) - max(float(bottom_pdf), float(top_pdf))
+            bottom = float(pdf_h) - min(float(bottom_pdf), float(top_pdf))
+            char_h = bottom - top
+            if x1 <= x0 and char_h <= 0:
+                continue
+
+            fsize = _get_char_font_size(textpage, idx)
+            if fsize > 0:
+                page_chars.append((x0, x1, top, bottom, float(fsize)))
+
+            if cur_chars:
+                prev = cur_chars[-1]
+                ref_h = max(char_h, prev[5], 1.0)
+                h_gap = x0 - prev[2]
+                prev_cy = (prev[3] + prev[4]) / 2.0
+                cur_cy = (top + bottom) / 2.0
+                v_jump = abs(cur_cy - prev_cy)
+                if (
+                    h_gap > max(ref_h * 0.35, 2.0)
+                    or h_gap < -max(ref_h * 0.5, 2.0)
+                    or v_jump > ref_h * 0.5
+                ):
+                    _flush_word()
+
+            cur_chars.append((ch, x0, x1, top, bottom, char_h, fsize))
+
+        _flush_word()
+        page_chars.sort(key=lambda c: c[2])
+        return full_text, words, page_chars
+    finally:
+        close_fn = getattr(textpage, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+
+
+_ASCII_GLYPH_COLLISION_SYMS: frozenset[str] = frozenset("&*+[]<>/\\=^~")
+
+
+def _is_pua_char(ch: str) -> bool:
+    cp = ord(ch)
+    return (0xE000 <= cp <= 0xF8FF) or (0xF0000 <= cp <= 0x10FFFD)
+
+
+def _is_non_latin_script_char(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        (0x0370 <= cp <= 0x0DFF)
+        or (0x0E00 <= cp <= 0x0EFF)
+        or (0x1000 <= cp <= 0x10FF)
+        or (0x1200 <= cp <= 0x137F)
+        or (0x1780 <= cp <= 0x17FF)
+    )
+
+
+def _is_indic_dep_vowel_or_virama(ch: str) -> bool:
+    """Return True if ch is an Indic dependent vowel sign (matra) or virama."""
+    cp = ord(ch)
+    if not (0x0900 <= cp <= 0x0D7F):
+        return False
+    if unicodedata.category(ch) not in ("Mn", "Mc"):
+        return False
+    off = cp & 0x7F
+    # Exclude post-vowel modifiers (candrabindu/anusvara/visarga/tippi/addak),
+    # nukta (0x3C), and Vedic/South-Indic length/accent modifiers (0x51..0x57).
+    if off in (0x00, 0x01, 0x02, 0x03, 0x3C, 0x70, 0x71) or (0x51 <= off <= 0x57):
+        return False
+    return True
+
+
+def _is_valid_indic_matra_base(prev: str, mark_cp: int) -> bool:
+    """Return True if `prev` can legally precede an Indic matra or virama `mark_cp`."""
+    p_cp = ord(prev)
+    if not (0x0900 <= p_cp <= 0x0D7F):
+        return False
+    # Must belong to the same 0x80-aligned Indic script block
+    if (p_cp & ~0x7F) != (mark_cp & ~0x7F):
+        return False
+    # Base consonant / independent vowel (`Lo`/`Lm`) or nukta (`0x3C`)
+    if unicodedata.category(prev).startswith("L"):
+        return True
+    if (p_cp & 0x7F) == 0x3C:
+        return True
+    return False
+
+
+def _score_corrupted_tokens(tokens: list[str]) -> tuple[int, int]:
+    """Return (invalid_indic_marks, ascii_collision_tokens) across tokens."""
+    invalid_indic = 0
+    collision_tokens = 0
+    for tok in tokens:
+        if not tok:
+            continue
+        # Signal B: visual-order / orphaned Indic matras or viramas
+        for idx, ch in enumerate(tok):
+            if _is_indic_dep_vowel_or_virama(ch):
+                if idx == 0 or not _is_valid_indic_matra_base(tok[idx - 1], ord(ch)):
+                    invalid_indic += 1
+
+        # Signal C: intra-word non-Latin + ASCII glyph-mapping collision
+        if any(_is_non_latin_script_char(c) for c in tok):
+            has_collision = False
+            if any(c in _ASCII_GLYPH_COLLISION_SYMS for c in tok):
+                has_collision = True
+            if not has_collision:
+                for sub in tok.split("-"):
+                    if any(_is_non_latin_script_char(c) for c in sub) and any(
+                        ("A" <= c <= "Z") or ("a" <= c <= "z") for c in sub
+                    ):
+                        has_collision = True
+                        break
+            if not has_collision:
+                n_len = len(tok)
+                if tok[0] == ")" and any(_is_non_latin_script_char(c) for c in tok[1:]):
+                    has_collision = True
+                else:
+                    for idx in range(1, n_len - 1):
+                        if tok[idx] in "0123456789()":
+                            if any(
+                                _is_non_latin_script_char(c) for c in tok[:idx]
+                            ) and any(
+                                _is_non_latin_script_char(c) for c in tok[idx + 1 :]
+                            ):
+                                has_collision = True
+                                break
+            if has_collision:
+                collision_tokens += 1
+
+    return invalid_indic, collision_tokens
+
+
+def _has_corrupted_digital_encoding(
+    text: str, words: "list[dict[str, Any]] | None" = None
+) -> bool:
+    """Detect broken PDF ToUnicode / legacy Indic CMap encodings requiring OCR fallback."""
+    norm_text = unicodedata.normalize("NFC", text) if text else ""
+    word_tokens = [
+        unicodedata.normalize("NFC", str(w["text"]))
+        for w in (words or [])
+        if w.get("text")
+    ]
+    text_tokens = norm_text.split() if norm_text else []
+
+    for candidate_str in (norm_text, " ".join(word_tokens)):
+        if not candidate_str:
+            continue
+        # Signal A: replacement char, raw CID token, or control / PUA corruption
+        if "\ufffd" in candidate_str or "(cid:" in candidate_str.lower():
+            return True
+        ctrl_count = sum(
+            1
+            for ch in candidate_str
+            if (ord(ch) < 32 and ch not in "\t\n\r\f") or (0x7F <= ord(ch) <= 0x9F)
+        )
+        if ctrl_count >= 2:
+            return True
+
+    for tok_list in (text_tokens, word_tokens):
+        if not tok_list:
+            continue
+        # PUA inside a multi-char word is unmapped ligature corruption; ignore
+        # a single standalone Wingdings bullet (\uf0b7) on clean slides.
+        if any(len(t) >= 2 and any(_is_pua_char(c) for c in t) for t in tok_list):
+            return True
+        non_bullet_pua = sum(
+            1 for t in tok_list for c in t if _is_pua_char(c) and t != "\uf0b7"
+        )
+        if non_bullet_pua >= 2:
+            return True
+
+    inv_t, col_t = _score_corrupted_tokens(text_tokens)
+    inv_w, col_w = _score_corrupted_tokens(word_tokens)
+    if max(inv_t, inv_w) >= 2:
+        return True
+    if max(col_t, col_w) >= 2:
+        return True
+    return False
+
+
+def _page_has_uncovered_raster_images(
+    page: Any,
+    pdf_w: float,
+    pdf_h: float,
+    words: "list[dict[str, Any]]",
+    digital_coverage: float,
+) -> bool:
+    """Return True if *page* has embedded PDF raster images lacking digital text overlay."""
+    page_area = pdf_w * pdf_h
+    if page_area <= 0:
+        return False
+    get_objects = getattr(page, "get_objects", None)
+    if not callable(get_objects):
+        return False
+    try:
+        pdfium = _get_pdfium()
+        img_obj_type = int(
+            getattr(getattr(pdfium, "raw", None), "FPDF_PAGEOBJ_IMAGE", 3)
+        )
+        try:
+            objs = list(get_objects(filter=[img_obj_type], max_depth=4))
+        except TypeError:
+            objs = list(get_objects())
+    except Exception:
+        return False
+
+    for obj in objs:
+        obj_type = getattr(obj, "type", None)
+        cls_name = obj.__class__.__name__
+        is_pdf_image = cls_name == "PdfImage" or (
+            isinstance(obj_type, int) and obj_type == img_obj_type
+        )
+        if not is_pdf_image:
+            continue
+        get_pos = getattr(obj, "get_pos", None)
+        if not callable(get_pos):
+            continue
+        try:
+            pos = get_pos()
+            if not (isinstance(pos, tuple) and len(pos) == 4):
+                continue
+            left, bottom_pdf, right, top_pdf = pos
+            if not all(
+                isinstance(v, (int, float)) for v in (left, bottom_pdf, right, top_pdf)
+            ):
+                continue
+        except Exception:
+            continue
+
+        ix0 = max(0.0, min(float(left), float(right)))
+        ix1 = min(float(pdf_w), max(float(left), float(right)))
+        iy0 = max(0.0, float(pdf_h) - max(float(bottom_pdf), float(top_pdf)))
+        iy1 = min(float(pdf_h), float(pdf_h) - min(float(bottom_pdf), float(top_pdf)))
+        iw = ix1 - ix0
+        ih = iy1 - iy0
+        # Ignore tiny decorative icons / bullets (< 0.5" x 0.25")
+        if iw < 36.0 or ih < 18.0:
+            continue
+        img_area = iw * ih
+        img_share = img_area / page_area
+        if img_share < 0.015:
+            continue
+        # Full-page scanned background (OCRmyPDF / Acrobat searchable PDF):
+        # only supplement with OCR when existing digital text is very sparse (<6%).
+        if img_share >= 0.85:
+            if digital_coverage < 0.06:
+                return True
+            continue
+        # Embedded diagram, figure, banner, screenshot, or stamp: check how much
+        # digital word area already lies inside this image rectangle.
+        covered_word_area = 0.0
+        for w in words:
+            ox0 = max(ix0, float(w["x0"]))
+            ox1 = min(ix1, float(w["x1"]))
+            oy0 = max(iy0, float(w["top"]))
+            oy1 = min(iy1, float(w["bottom"]))
+            if ox1 > ox0 and oy1 > oy0:
+                covered_word_area += (ox1 - ox0) * (oy1 - oy0)
+        if (covered_word_area / img_area) < 0.15:
+            return True
+    return False
+
+
+def _probe_pdf_digital_pages(
+    pdf_path: "str | Path",
+) -> tuple[
+    list[int] | None,
+    dict[
+        int,
+        tuple[
+            float,
+            float,
+            str,
+            list[dict[str, Any]],
+            list[tuple[float, float, float, float, float]],
+            bool,
+        ],
+    ],
+]:
+    """Probe digital text coverage per page to pick scale=2 (digital) vs scale=4 (OCR)."""
+    try:
+        pdfium = _get_pdfium()
+        pdf = pdfium.PdfDocument(str(pdf_path))
+        n_pages = len(pdf)
+        if n_pages <= 0:
+            return None, {}
+        scales: list[int] = []
+        pre_extracted: dict[
+            int,
+            tuple[
+                float,
+                float,
+                str,
+                list[dict[str, Any]],
+                list[tuple[float, float, float, float, float]],
+                bool,
+            ],
+        ] = {}
+        for i in range(n_pages):
+            page = pdf[i]
+            pdf_w, pdf_h = _get_pdfium_page_size(page)
+            text, words, page_chars = _extract_digital_words_pdfium(page, pdf_w, pdf_h)
+            if _has_corrupted_digital_encoding(text, words):
+                logger.debug(
+                    "Page %d digital layer has corrupted ToUnicode/CMap encoding; using scale=4 OCR",
+                    i + 1,
+                )
+                scales.append(4)
+                continue
+            page_area = pdf_w * pdf_h
+            word_area = sum(
+                max(0.0, w["x1"] - w["x0"]) * max(0.0, w["bottom"] - w["top"])
+                for w in words
+            )
+            coverage = (word_area / page_area) if page_area > 0 else 0.0
+            has_uncovered_images = _page_has_uncovered_raster_images(
+                page, pdf_w, pdf_h, words, coverage
+            )
+            pre_extracted[i] = (
+                pdf_w,
+                pdf_h,
+                text,
+                words,
+                page_chars,
+                has_uncovered_images,
+            )
+            if len(text.strip()) > 50 and coverage >= 0.02 and not has_uncovered_images:
+                scales.append(2)
+            else:
+                scales.append(4)
+        close_doc = getattr(pdf, "close", None)
+        if callable(close_doc):
+            try:
+                close_doc()
+            except Exception:
+                pass
+        return scales, pre_extracted
+    except Exception:
+        return None, {}
+
+
+def rasterize_pdf(
+    pdf_path: "str | Path",
+    output_dir: Path,
+    scale: int = 4,
+    scales: "list[int] | None" = None,
+) -> "list[str]":
     """Rasterize a PDF to JPEG images (one per page).
 
-    F1.1: renders at scale=4 (~288 DPI) for better OCR accuracy.  The saved
-    JPEG is used for display only; Tesseract receives the decoded PIL bitmap
-    (lossless in-memory) directly via ``get_segments_hybrid``.
+    F1.1: defaults to scale=4 (~288 DPI) for OCR accuracy, while accepting
+    per-page ``scales`` (e.g. scale=2 / 144 DPI for dense digital pages).
     F1.17: detects encrypted / zero-page / large PDFs early.
     """
     try:
@@ -238,14 +860,26 @@ def rasterize_pdf(pdf_path: "str | Path", output_dir: Path) -> "list[str]":
             )
 
         image_paths: list[str] = []
-        scale = 4  # F1.1: ~288 DPI (72 * 4)
         for i in range(n_pages):
             page = pdf[i]
-            bitmap = page.render(scale=scale)
+            page_scale = (
+                scales[i] if (scales is not None and i < len(scales)) else scale
+            )
+            bitmap = page.render(scale=page_scale)
             pil_image = bitmap.to_pil()
+            if hasattr(bitmap, "close"):
+                try:
+                    bitmap.close()
+                except Exception:
+                    pass
             # JPEG for display / HTML overlay; OCR uses the PIL bitmap directly
             image_path = output_dir / f"slide_{i + 1}.jpg"
             pil_image.save(image_path, format="JPEG", quality=90)
+            if hasattr(pil_image, "close"):
+                try:
+                    pil_image.close()
+                except Exception:
+                    pass
             image_paths.append(str(image_path))
         return image_paths
     except ExtractionError:
@@ -320,25 +954,113 @@ def ocr_with_ollama(image_path: str, model: str = "glm-ocr") -> "str | None":
         return None
 
 
-def _preprocess_image(img: Any) -> Any:
-    """Apply adaptive threshold + deskew via OpenCV when available (F1.3).
+_ADAPTIVE_LUT: list[int] = [255 if p <= 3 else 0 for p in range(256)]
 
-    Gracefully returns the original image when OpenCV is not installed.
+
+def _is_dark_background_image(img: Any) -> bool:
+    """Return True when the median pixel luminance of *img* indicates a dark surface."""
+    try:
+        if not (hasattr(img, "convert") and hasattr(img, "size")):
+            return False
+        iw, ih = img.size
+        if not (isinstance(iw, int) and isinstance(ih, int) and iw > 0 and ih > 0):
+            return False
+        gray_small = img.convert("L").resize((min(64, iw), min(64, ih)))
+        vals = sorted(gray_small.getdata())
+        if not vals:
+            return False
+        return float(vals[len(vals) // 2]) < 110.0
+    except Exception:
+        return False
+
+
+def _preprocess_image(img: Any) -> Any:
+    """Apply local Gaussian adaptive thresholding using pure Pillow (F1.3).
+
+    Automatically inverts dark-background images first so white/light ink on
+    dark pages produces standard black-on-white binary ink for Tesseract.
     """
     try:
-        cv2 = _get_cv2()
-        import numpy as np
+        from PIL import ImageChops, ImageFilter, ImageOps
 
-        arr = np.array(img.convert("RGB"))
-        gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
-        thresh = cv2.adaptiveThreshold(
-            gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2
-        )
-        from PIL import Image as PILImage
-
-        return PILImage.fromarray(thresh)
+        gray = img.convert("L")
+        if _is_dark_background_image(gray):
+            gray = ImageOps.invert(gray)
+        blurred = gray.filter(ImageFilter.GaussianBlur(radius=12.0))
+        diff = ImageChops.subtract(blurred, gray)
+        return diff.point(_ADAPTIVE_LUT)
     except Exception:
         return img
+
+
+_LIST_ITEM_START_RE = re.compile(r"^\s*(?:[-*•▪◦‣–—]|\(?\d{1,3}[.)]|[A-Za-z][.)])\s+")
+
+
+def _classify_alpha_script(ch: str) -> str:
+    cp = ord(ch)
+    if (0x0041 <= cp <= 0x024F) or (0x1E00 <= cp <= 0x1EFF):
+        return "latin"
+    if (0x0900 <= cp <= 0x097F) or (0xA8E0 <= cp <= 0xA8FF):
+        return "devanagari"
+    if 0x0980 <= cp <= 0x09FF:
+        return "bengali"
+    if 0x0A00 <= cp <= 0x0A7F:
+        return "gurmukhi"
+    if 0x0A80 <= cp <= 0x0AFF:
+        return "gujarati"
+    if 0x0B00 <= cp <= 0x0B7F:
+        return "oriya"
+    if 0x0B80 <= cp <= 0x0BFF:
+        return "tamil"
+    if 0x0C00 <= cp <= 0x0C7F:
+        return "telugu"
+    if 0x0C80 <= cp <= 0x0CFF:
+        return "kannada"
+    if 0x0D00 <= cp <= 0x0D7F:
+        return "malayalam"
+    if (
+        (0x0600 <= cp <= 0x06FF)
+        or (0x0750 <= cp <= 0x077F)
+        or (0x08A0 <= cp <= 0x08FF)
+        or (0xFB50 <= cp <= 0xFDFF)
+        or (0xFE70 <= cp <= 0xFEFF)
+    ):
+        return "arabic"
+    if 0x0400 <= cp <= 0x052F:
+        return "cyrillic"
+    if (0x0370 <= cp <= 0x03FF) or (0x1F00 <= cp <= 0x1FFF):
+        return "greek"
+    if 0x0590 <= cp <= 0x05FF:
+        return "hebrew"
+    if 0x0E00 <= cp <= 0x0E7F:
+        return "thai"
+    if (0xAC00 <= cp <= 0xD7AF) or (0x1100 <= cp <= 0x11FF) or (0x3130 <= cp <= 0x318F):
+        return "hangul"
+    if (
+        (0x3040 <= cp <= 0x30FF)
+        or (0x3400 <= cp <= 0x9FFF)
+        or (0xF900 <= cp <= 0xFAFF)
+        or (0x20000 <= cp <= 0x2FA1F)
+    ):
+        return "cjk"
+    return "other"
+
+
+def _dominant_script_family(text: str) -> str | None:
+    """Return the dominant Unicode script family when >= 2 letters and >= 65% share."""
+    counts: dict[str, int] = {}
+    total = 0
+    for ch in text:
+        if ch.isalpha():
+            total += 1
+            fam = _classify_alpha_script(ch)
+            counts[fam] = counts.get(fam, 0) + 1
+    if total < 2:
+        return None
+    best_fam, best_count = max(counts.items(), key=lambda kv: kv[1])
+    if best_fam != "other" and (best_count / total) >= 0.65:
+        return best_fam
+    return None
 
 
 def _merge_paragraph_segments(
@@ -347,8 +1069,8 @@ def _merge_paragraph_segments(
     """Merge adjacent same-style line segments into multi-line paragraph segments.
 
     Two segments are merged when they have similar font size, are vertically
-    adjacent (gap < 1.5× word height), and overlap horizontally (>40% of the
-    narrower segment).
+    adjacent (gap < 0.9× word height), share consistent paragraph alignment,
+    and do not cross heading, colon-label, or bullet/numbered list boundaries.
     """
     with_bbox = [s for s in segments if s.get("bbox")]
     without_bbox = [s for s in segments if not s.get("bbox")]
@@ -364,6 +1086,10 @@ def _merge_paragraph_segments(
             return False
         if min(ha, hb) / max(ha, hb) < 0.7:
             return False
+        fp_a, fp_b = a.get("font_px"), b.get("font_px")
+        if fp_a and fp_b and fp_a > 0 and fp_b > 0:
+            if min(fp_a, fp_b) / max(fp_a, fp_b) < 0.72:
+                return False
         a_bottom = a["bbox"][1] + a["bbox"][3]
         gap = b["bbox"][1] - a_bottom
         avg_h = (ha + hb) / 2
@@ -371,11 +1097,36 @@ def _merge_paragraph_segments(
         # separate paragraphs (~1.5x gaps) apart
         if gap > avg_h * 0.9 or gap < -avg_h * 0.3:
             return False
-        a_left, a_right = a["bbox"][0], a["bbox"][0] + a["bbox"][2]
-        b_left, b_right = b["bbox"][0], b["bbox"][0] + b["bbox"][2]
+        a_left, a_w = a["bbox"][0], a["bbox"][2]
+        b_left, b_w = b["bbox"][0], b["bbox"][2]
+        a_right = a_left + a_w
+        b_right = b_left + b_w
         overlap = min(a_right, b_right) - max(a_left, b_left)
-        min_w = min(a["bbox"][2], b["bbox"][2])
+        min_w = min(a_w, b_w)
         if min_w <= 0 or overlap / min_w < 0.4:
+            return False
+        # Do not merge a standalone label/heading ending in ':' into body lines
+        a_text = (a.get("text") or "").rstrip()
+        b_text = b.get("text") or ""
+        fam_a = _dominant_script_family(a_text)
+        fam_b = _dominant_script_family(b_text)
+        if fam_a is not None and fam_b is not None and fam_a != fam_b:
+            return False
+        if a_text.endswith(":"):
+            return False
+        # Do not merge a new bullet or numbered list item into the previous block
+        if _LIST_ITEM_START_RE.match(b_text):
+            return False
+        a_cx = a_left + a_w / 2.0
+        b_cx = b_left + b_w / 2.0
+        max_w = max(a_w, b_w)
+        is_centered = abs(a_cx - b_cx) <= avg_h * 1.5 and (min_w / max_w) >= 0.5
+        is_left_aligned = abs(b_left - a_left) <= avg_h * 2.5
+        if not (is_left_aligned or is_centered):
+            return False
+        # If upper block ended far left of lower line's right edge, it was an
+        # explicit line break / short heading rather than a wrapped paragraph line
+        if not is_centered and (b_right - a_right) > max(avg_h * 3.0, b_w * 0.18):
             return False
         return True
 
@@ -386,30 +1137,64 @@ def _merge_paragraph_segments(
         y1 = max(a["bbox"][1] + a["bbox"][3], b["bbox"][1] + b["bbox"][3])
         ha = a.get("min_word_height") or a["bbox"][3]
         hb = b.get("min_word_height") or b["bbox"][3]
+        lc_a = int(a.get("line_count") or 1)
+        lc_b = int(b.get("line_count") or 1)
+        total_lines = lc_a + lc_b
         cw_a, cw_b = a.get("char_width"), b.get("char_width")
         merged: dict[str, Any] = {
             "text": a["text"] + " " + b["text"],
             "bbox": [x0, y0, x1 - x0, y1 - y0],
-            "min_word_height": (ha + hb) / 2,
+            "min_word_height": (ha * lc_a + hb * lc_b) / total_lines,
+            "line_count": total_lines,
+            "line_height_px": (y1 - y0) / total_lines,
             "method": a.get("method", b.get("method", "Tesseract")),
         }
         if cw_a and cw_b:
-            merged["char_width"] = (cw_a + cw_b) / 2
+            merged["char_width"] = (cw_a * lc_a + cw_b * lc_b) / total_lines
         elif cw_a or cw_b:
             merged["char_width"] = cw_a or cw_b
         fp_a, fp_b = a.get("font_px"), b.get("font_px")
         if fp_a and fp_b:
-            merged["font_px"] = (fp_a + fp_b) / 2
+            merged["font_px"] = (fp_a * lc_a + fp_b * lc_b) / total_lines
         elif fp_a or fp_b:
             merged["font_px"] = fp_a or fp_b
         if a.get("ai_ocr_fallback") or b.get("ai_ocr_fallback"):
             merged["ai_ocr_fallback"] = True
         return merged
 
+    def _is_vertically_blocked(
+        cand: "dict[str, Any]",
+        seg: "dict[str, Any]",
+        others: "list[dict[str, Any]]",
+    ) -> bool:
+        c_left = min(cand["bbox"][0], seg["bbox"][0])
+        c_right = max(
+            cand["bbox"][0] + cand["bbox"][2], seg["bbox"][0] + seg["bbox"][2]
+        )
+        c_bottom = cand["bbox"][1] + cand["bbox"][3]
+        s_top = seg["bbox"][1]
+        for other in others:
+            ob = other["bbox"]
+            o_left, o_right = ob[0], ob[0] + ob[2]
+            if min(c_right, o_right) <= max(c_left, o_left):
+                continue
+            o_cy = ob[1] + ob[3] / 2.0
+            if c_bottom - 2.0 <= o_cy <= s_top + 2.0:
+                return True
+        return False
+
     result = [with_bbox[0]]
     for seg in with_bbox[1:]:
-        if _can_merge(result[-1], seg):
-            result[-1] = _do_merge(result[-1], seg)
+        merged_idx: int | None = None
+        for idx in range(len(result) - 1, -1, -1):
+            cand = result[idx]
+            if _can_merge(cand, seg) and not _is_vertically_blocked(
+                cand, seg, result[idx + 1 :]
+            ):
+                merged_idx = idx
+                break
+        if merged_idx is not None:
+            result[merged_idx] = _do_merge(result[merged_idx], seg)
         else:
             result.append(seg)
     return result + without_bbox
@@ -443,8 +1228,13 @@ def process_individual_segment(
     mid_idx = len(tops) // 2
     med_top = tops[mid_idx]
     med_height = heights[mid_idx]
-    min_x = min(w["left"] for w in valid_geom)
-    max_x = max(w["left"] + w["width"] for w in valid_geom)
+    horiz_words = [
+        w
+        for w in word_list
+        if w["width"] > 0 and (med_height <= 0 or w["height"] <= med_height * 3.0)
+    ] or valid_geom
+    min_x = min(w["left"] for w in horiz_words)
+    max_x = max(w["left"] + w["width"] for w in horiz_words)
     real_min_y = min(w["top"] for w in valid_geom)
     real_max_y = max(w["top"] + w["height"] for w in valid_geom)
     real_h = real_max_y - real_min_y
@@ -571,12 +1361,87 @@ def merge_words(
     return seg
 
 
-def _hocr_line_sizes(img: Any) -> list[tuple[tuple[int, int, int, int], float]]:
+_HOCR_LINE_RE = re.compile(
+    r"class=['\"]ocr_(?:line|header|caption|textfloat)['\"][^>]*?title=['\"](.*?)['\"]",
+    re.IGNORECASE,
+)
+_HOCR_WORD_RE = re.compile(
+    r"<span\b[^>]*?class=['\"]ocrx_word['\"][^>]*?title=['\"]([^'\"]*)['\"][^>]*>(.*?)</span>",
+    re.IGNORECASE | re.DOTALL,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _parse_hocr_words_and_lines(
+    hocr_str: str,
+) -> tuple[
+    dict[str, list[Any]],
+    list[tuple[tuple[int, int, int, int], float]],
+]:
+    """Parse both word bboxes/confidences and line x_size metrics from hOCR XML."""
+    texts: list[str] = []
+    lefts: list[int] = []
+    tops: list[int] = []
+    widths: list[int] = []
+    heights: list[int] = []
+    confs: list[int] = []
+
+    for wmatch in _HOCR_WORD_RE.finditer(hocr_str):
+        title_str, inner_html = wmatch.group(1), wmatch.group(2)
+        bbox_m = re.search(r"bbox\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", title_str)
+        if not bbox_m:
+            continue
+        raw_text = html.unescape(_HTML_TAG_RE.sub("", inner_html)).strip()
+        if not raw_text:
+            continue
+        x0, y0, x1, y1 = map(int, bbox_m.groups())
+        wconf_m = re.search(r"x_wconf\s+(-?\d+(?:\.\d+)?)", title_str)
+        conf = int(float(wconf_m.group(1))) if wconf_m else 80
+        texts.append(raw_text)
+        lefts.append(x0)
+        tops.append(y0)
+        widths.append(max(0, x1 - x0))
+        heights.append(max(0, y1 - y0))
+        confs.append(conf)
+
+    lines: list[tuple[tuple[int, int, int, int], float]] = []
+    for match in _HOCR_LINE_RE.finditer(hocr_str):
+        title_str = match.group(1)
+        bbox_match = re.search(r"bbox\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", title_str)
+        x_size_match = re.search(r"x_size\s+([0-9.]+)", title_str)
+        if bbox_match and x_size_match:
+            try:
+                lx0, ly0, lx1, ly1 = map(int, bbox_match.groups())
+                x_size = float(x_size_match.group(1))
+                if x_size > 0:
+                    lines.append(((lx0, ly0, lx1, ly1), x_size))
+            except ValueError:
+                pass
+
+    word_data: dict[str, list[Any]] = {
+        "text": texts,
+        "left": lefts,
+        "top": tops,
+        "width": widths,
+        "height": heights,
+        "conf": confs,
+    }
+    return word_data, lines
+
+
+def _hocr_line_sizes(
+    img: Any, lang: str | None = None
+) -> list[tuple[tuple[int, int, int, int], float]]:
     """Return [(line_bbox, x_size_px), ...] parsed from Tesseract hOCR output."""
     import pytesseract
 
     try:
-        hocr_bytes = pytesseract.image_to_pdf_or_hocr(img, extension="hocr")
+        if lang and lang != "eng":
+            hocr_bytes = pytesseract.image_to_pdf_or_hocr(
+                img, lang=lang, extension="hocr"
+            )
+        else:
+            hocr_bytes = pytesseract.image_to_pdf_or_hocr(img, extension="hocr")
         if isinstance(hocr_bytes, str):
             hocr_str = hocr_bytes
         else:
@@ -584,26 +1449,7 @@ def _hocr_line_sizes(img: Any) -> list[tuple[tuple[int, int, int, int], float]]:
     except Exception:
         return []
 
-    lines = []
-    # Match elements like: class='ocr_line' title='bbox 10 20 30 40; x_size 12.5'
-    # Actually, we should match <span class="ocr_line" ... title="bbox x0 y0 x1 y1; baseline ...; x_size 12.5; ...">
-    # using regex for safety.
-    pattern = re.compile(
-        r"class=['\"]ocr_(?:line|header|caption|textfloat)['\"][^>]*?title=['\"](.*?)['\"]",
-        re.IGNORECASE,
-    )
-    for match in pattern.finditer(hocr_str):
-        title_str = match.group(1)
-        bbox_match = re.search(r"bbox\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", title_str)
-        x_size_match = re.search(r"x_size\s+([0-9.]+)", title_str)
-        if bbox_match and x_size_match:
-            try:
-                x0, y0, x1, y1 = map(int, bbox_match.groups())
-                x_size = float(x_size_match.group(1))
-                if x_size > 0:
-                    lines.append(((x0, y0, x1, y1), x_size))
-            except ValueError:
-                pass
+    _, lines = _parse_hocr_words_and_lines(hocr_str)
     return lines
 
 
@@ -634,25 +1480,66 @@ def _assign_hocr_sizes(
             seg["font_px"] = best_size
 
 
+def _extract_osd_info(
+    pytesseract_mod: Any, target_img: Any, min_chars: int | None = None
+) -> tuple[int, str]:
+    """Run Tesseract OSD and return (rotate_degrees, script_name)."""
+    if min_chars is not None:
+        try:
+            osd_res = pytesseract_mod.image_to_osd(
+                target_img,
+                config=f"-c min_characters_to_try={min_chars}",
+                output_type=pytesseract_mod.Output.DICT,
+            )
+        except TypeError:
+            try:
+                osd_res = pytesseract_mod.image_to_osd(
+                    target_img, output_type=pytesseract_mod.Output.DICT
+                )
+            except TypeError:
+                osd_res = pytesseract_mod.image_to_osd(target_img)
+    else:
+        try:
+            osd_res = pytesseract_mod.image_to_osd(
+                target_img, output_type=pytesseract_mod.Output.DICT
+            )
+        except TypeError:
+            osd_res = pytesseract_mod.image_to_osd(target_img)
+
+    angle = 0
+    script = ""
+    if isinstance(osd_res, dict):
+        raw_rot = osd_res.get("rotate", osd_res.get("Rotate", 0))
+        if isinstance(raw_rot, (int, float)):
+            angle = int(raw_rot)
+        elif isinstance(raw_rot, str) and raw_rot.strip().lstrip("-").isdigit():
+            angle = int(raw_rot.strip())
+        raw_scr = osd_res.get("script") or osd_res.get("Script") or ""
+        if isinstance(raw_scr, str):
+            script = raw_scr.strip()
+    elif isinstance(osd_res, str):
+        m_rot = re.search(r"Rotate:\s*(-?\d+)", osd_res, re.IGNORECASE)
+        if m_rot:
+            angle = int(m_rot.group(1))
+        m_scr = re.search(r"Script:\s*([A-Za-z_]+)", osd_res, re.IGNORECASE)
+        if m_scr:
+            script = m_scr.group(1).strip()
+    return angle, script
+
+
 def get_segments_hybrid(
     image_path: str,
     use_ai: bool = False,
     vision_model: str = "glm-ocr",
     source_lang: str = "auto",  # F1.2
 ) -> "list[dict[str, Any]]":
-    """Extract text segments from an image using Tesseract OCR.
+    """Extract text segments from an image using single-pass Tesseract hOCR.
 
-    F1.2: honours ``source_lang``; in auto mode detects language and re-runs
-    with the correct pack when available.
-    F1.3: applies OpenCV preprocessing when available; runs a PSM-11 sparse
-    pass when the normal pass yields very few words.
-    F1.5: junk-character filter only applied when the line has other text.
-    F1.6: dedup by bbox IoU (>0.5 of smaller box), O(n log n) with top-sorted
-    early-exit bucketing.
-    F1.8: inverted pass skipped when normal pass is dense; inverted-only words
-    require conf ≥ 60.
-    F1.20: runs Tesseract OSD when the page yields few words and corrects
-    rotation before re-OCR.
+    F1.2: honours ``source_lang`` (combining ``+eng`` for bilingual documents);
+    in auto mode detects non-Latin scripts via OSD on low-confidence pages and
+    Latin languages via ``langdetect``, re-running with the right pack.
+    F1.3: applies pure-Pillow adaptive preprocessing on low-contrast scans; runs
+    a PSM-11 sparse pass when the normal pass yields very few words.
     """
     segments: list[dict[str, Any]] = []
     pytesseract = _configure_tesseract_path()
@@ -660,21 +1547,70 @@ def get_segments_hybrid(
 
     # Resolve Tesseract language code
     tess_lang = "eng"
+    effective_source_lang = source_lang
     if source_lang != "auto":
         mapped = _iso_to_tesseract_lang(source_lang)
         if mapped:
             installed = _get_tesseract_langs()
-            if mapped in installed:
-                tess_lang = mapped
+            if "+" in mapped:
+                valid_parts = [p for p in mapped.split("+") if p in installed]
+                missing_parts = [p for p in mapped.split("+") if p not in installed]
+                if missing_parts:
+                    logger.warning(
+                        "Tesseract language pack(s) '%s' not installed",
+                        "+".join(missing_parts),
+                    )
+                if valid_parts:
+                    tess_lang = "+".join(valid_parts)
+                else:
+                    logger.warning(
+                        "Falling back to 'eng' because none of '%s' are installed",
+                        mapped,
+                    )
+            elif mapped in installed:
+                tess_lang = _with_english_bilingual(mapped, installed)
             else:
                 logger.warning(
                     "Tesseract language pack '%s' not installed; falling back to 'eng'",
                     mapped,
                 )
+        else:
+            logger.warning(
+                "Unrecognised source language '%s'; falling back to auto-detect",
+                source_lang,
+            )
+            effective_source_lang = "auto"
 
-    def get_raw_data(img_obj: Any, lang: str = tess_lang) -> dict[str, Any]:
-        return pytesseract.image_to_data(
-            img_obj, lang=lang, output_type=pytesseract.Output.DICT
+    def get_raw_data_and_lines(
+        img_obj: Any, lang: str | None = None
+    ) -> tuple[
+        dict[str, Any],
+        list[tuple[tuple[int, int, int, int], float]] | None,
+    ]:
+        active_lang = lang or tess_lang
+        try:
+            raw_hocr = pytesseract.image_to_pdf_or_hocr(
+                img_obj, lang=active_lang, extension="hocr"
+            )
+            if isinstance(raw_hocr, bytes):
+                hocr_str: str | None = raw_hocr.decode("utf-8", errors="ignore")
+            elif isinstance(raw_hocr, str):
+                hocr_str = raw_hocr
+            else:
+                hocr_str = None
+            if hocr_str and (
+                "ocr_page" in hocr_str
+                or "ocrx_word" in hocr_str
+                or "ocr_line" in hocr_str
+            ):
+                return _parse_hocr_words_and_lines(hocr_str)
+        except Exception:
+            pass
+        return (
+            pytesseract.image_to_data(
+                img_obj, lang=active_lang, output_type=pytesseract.Output.DICT
+            ),
+            None,
         )
 
     def _count_words(d: dict[str, Any]) -> int:
@@ -687,40 +1623,119 @@ def get_segments_hybrid(
     try:
         img = pil_image.open(image_path)
 
-        # F1.3: Tesseract reads clean high-DPI renders best from the raw
-        # bitmap — adaptive thresholding mangles anti-aliased glyphs and
-        # garbles text/boxes.  Only fall back to preprocessing when the
-        # raw pass finds few words (low-contrast scans).
+        def _mean_word_conf(d: dict[str, Any]) -> float:
+            cs = [
+                int(d["conf"][idx])
+                for idx in range(len(d["text"]))
+                if int(d["conf"][idx]) > 0 and d["text"][idx].strip()
+            ]
+            return (sum(cs) / len(cs)) if cs else 0.0
+
         use_preproc = False
-        img_proc = img
-        data_normal = get_raw_data(img)
+        used_dark_invert = False
+        base_ocr_img = img
+        if _is_dark_background_image(img):
+            try:
+                from PIL import ImageOps
+
+                inv_cand = ImageOps.invert(img.convert("RGB"))
+                data_raw, lines_raw = get_raw_data_and_lines(img)
+                data_inv, lines_inv = get_raw_data_and_lines(inv_cand)
+                cnt_raw = _count_words(data_raw)
+                cnt_inv = _count_words(data_inv)
+                if cnt_inv > cnt_raw or (
+                    cnt_inv == cnt_raw
+                    and _mean_word_conf(data_inv) >= _mean_word_conf(data_raw)
+                ):
+                    base_ocr_img = inv_cand
+                    used_dark_invert = True
+                    img_proc = inv_cand
+                    data_normal, cached_hocr_lines = data_inv, lines_inv
+                else:
+                    img_proc = img
+                    data_normal, cached_hocr_lines = data_raw, lines_raw
+            except Exception:
+                img_proc = img
+                data_normal, cached_hocr_lines = get_raw_data_and_lines(img)
+        else:
+            img_proc = img
+            data_normal, cached_hocr_lines = get_raw_data_and_lines(img)
+
         normal_word_count = _count_words(data_normal)
         if normal_word_count < 10:
-            proc = _preprocess_image(img)
-            if proc is not img:
-                data_proc = get_raw_data(proc)
-                if _count_words(data_proc) > normal_word_count:
-                    use_preproc = True
-                    img_proc = proc
-                    data_normal = data_proc
-                    normal_word_count = _count_words(data_normal)
+            proc = _preprocess_image(base_ocr_img)
+            has_ink = True
+            if hasattr(proc, "getextrema"):
+                try:
+                    extrema = proc.getextrema()
+                    if extrema in ((255, 255), (0, 0)):
+                        has_ink = False
+                except Exception:
+                    pass
+            if proc is not base_ocr_img and has_ink:
+                try:
+                    data_proc, lines_proc = get_raw_data_and_lines(proc)
+                    if _count_words(data_proc) > normal_word_count:
+                        use_preproc = True
+                        img_proc = proc
+                        data_normal = data_proc
+                        cached_hocr_lines = lines_proc
+                        normal_word_count = _count_words(data_normal)
+                except Exception:
+                    pass
 
-        # F1.20: detect and correct page rotation when very few words found
+        osd_checked = False
+        did_script_rerun = False
+
+        # F1.20 + bilingual OSD: detect rotation and non-Latin script when few words found
         if normal_word_count < 10:
             try:
-                osd = pytesseract.image_to_osd(
-                    img_proc, output_type=pytesseract.Output.DICT
-                )
-                angle = int(osd.get("rotate", 0))
+                osd_checked = True
+                init_mean = _mean_word_conf(data_normal)
+                angle, osd_script = _extract_osd_info(pytesseract, img_proc)
                 if abs(angle) > 5:
-                    logger.debug(
-                        "Detected page rotation %d°; re-OCRing rotated image", angle
-                    )
-
-                    img = img.rotate(-angle, expand=True)
-                    img_proc = _preprocess_image(img) if use_preproc else img
-                    data_normal = get_raw_data(img_proc)
-                    normal_word_count = _count_words(data_normal)
+                    rot_base = base_ocr_img.rotate(-angle, expand=True)
+                    rot_proc = _preprocess_image(rot_base) if use_preproc else rot_base
+                    rot_data, rot_lines = get_raw_data_and_lines(rot_proc)
+                    rot_count = _count_words(rot_data)
+                    rot_mean = _mean_word_conf(rot_data)
+                    if (
+                        normal_word_count == 0
+                        or (rot_count > normal_word_count and rot_mean >= 50.0)
+                        or rot_mean >= init_mean - 5.0
+                    ):
+                        logger.debug(
+                            "Detected page rotation %d°; using rotated OCR", angle
+                        )
+                        img = img.rotate(-angle, expand=True)
+                        base_ocr_img = rot_base
+                        img_proc = rot_proc
+                        data_normal, cached_hocr_lines = rot_data, rot_lines
+                        normal_word_count = rot_count
+                        init_mean = rot_mean
+                if (
+                    effective_source_lang == "auto"
+                    and init_mean < 85.0
+                    and osd_script in _OSD_SCRIPT_TO_TESSERACT
+                ):
+                    mapped_osd = _OSD_SCRIPT_TO_TESSERACT[osd_script]
+                    installed = _get_tesseract_langs()
+                    if mapped_osd in installed:
+                        cand_tess_lang = _with_english_bilingual(mapped_osd, installed)
+                        s_data, s_lines = get_raw_data_and_lines(
+                            img_proc, lang=cand_tess_lang
+                        )
+                        s_mean = _mean_word_conf(s_data)
+                        if s_mean > init_mean or s_mean >= 70.0:
+                            tess_lang = cand_tess_lang
+                            logger.debug(
+                                "OSD detected script '%s' → re-running OCR with '%s'",
+                                osd_script,
+                                tess_lang,
+                            )
+                            data_normal, cached_hocr_lines = s_data, s_lines
+                            normal_word_count = _count_words(data_normal)
+                            did_script_rerun = True
             except Exception:
                 pass
 
@@ -737,10 +1752,6 @@ def get_segments_hybrid(
             except Exception:
                 pass
 
-        # F1.8: skip inverted pass when normal pass already produced dense coverage
-        _DENSE_THRESHOLD = 30
-        run_inverted = normal_word_count < _DENSE_THRESHOLD
-
         all_words: list[dict[str, Any]] = []
 
         def process_data(
@@ -750,7 +1761,6 @@ def get_segments_hybrid(
             for idx in range(n):
                 conf = int(data_dict["conf"][idx])
                 if conf >= max(1, min_conf) and data_dict["text"][idx].strip():
-                    # F1.5: count dropped conf<=0 at debug (conf>0 already required above)
                     all_words.append(
                         {
                             "text": data_dict["text"][idx],
@@ -768,19 +1778,217 @@ def get_segments_hybrid(
         if data_sparse:
             process_data(data_sparse, "normal")  # treat sparse as normal-source
 
-        if run_inverted:
-            from PIL import ImageOps
-
-            img_inverted = ImageOps.invert(img.convert("RGB"))
-            img_inv_proc = (
-                _preprocess_image(img_inverted) if use_preproc else img_inverted
+        # Auto-detect non-Latin scripts via OSD when initial eng OCR has low confidence
+        if effective_source_lang == "auto" and all_words and not did_script_rerun:
+            mean_conf = sum(w["conf"] for w in all_words) / len(all_words)
+            low_conf_ratio = sum(1 for w in all_words if w["conf"] < 60) / len(
+                all_words
             )
-            data_inverted = get_raw_data(img_inv_proc)
-            # F1.8: accept inverted-only words only with conf >= 60
-            process_data(data_inverted, "inverted", min_conf=60)
+            low_ws = [w for w in all_words if w["conf"] < 75]
+            high_ws = [w for w in all_words if w["conf"] >= 80]
+            if bool(low_ws) or mean_conf < 85.0 or low_conf_ratio > 0.15:
+                crop_targets: list[Any] = []
+                if low_ws and hasattr(img_proc, "crop") and hasattr(img_proc, "size"):
+                    try:
+                        iw, ih = img_proc.size
+                        if (
+                            isinstance(iw, int)
+                            and isinstance(ih, int)
+                            and iw > 40
+                            and ih > 40
+                        ):
+                            lx0 = max(0, min(w["left"] for w in low_ws) - 24)
+                            ly0 = max(0, min(w["top"] for w in low_ws) - 24)
+                            lx1 = min(
+                                iw, max(w["left"] + w["width"] for w in low_ws) + 24
+                            )
+                            ly1 = min(
+                                ih, max(w["top"] + w["height"] for w in low_ws) + 24
+                            )
+                            # Mask out high-confidence Latin words on interleaved bilingual
+                            # pages so vertical Hindi-English-Hindi layouts leave pure
+                            # non-Latin glyphs for Tesseract OSD.
+                            if high_ws and hasattr(img_proc, "copy"):
+                                try:
+                                    from PIL import ImageDraw
 
-        # F1.2: auto-detect language from results and re-run if needed
-        if source_lang == "auto" and all_words:
+                                    masked = img_proc.copy()
+                                    if getattr(masked, "mode", "") not in (
+                                        "L",
+                                        "RGB",
+                                        "RGBA",
+                                    ):
+                                        masked = masked.convert("RGB")
+                                    m_mode = getattr(masked, "mode", "RGB")
+                                    bg_luma_est = (
+                                        25 if _is_dark_background_image(masked) else 255
+                                    )
+                                    fill_val: Any = (
+                                        bg_luma_est
+                                        if m_mode == "L"
+                                        else (
+                                            (
+                                                bg_luma_est,
+                                                bg_luma_est,
+                                                bg_luma_est,
+                                                255,
+                                            )
+                                            if m_mode == "RGBA"
+                                            else (
+                                                bg_luma_est,
+                                                bg_luma_est,
+                                                bg_luma_est,
+                                            )
+                                        )
+                                    )
+                                    mdraw = ImageDraw.Draw(masked)
+                                    for hw in high_ws:
+                                        mdraw.rectangle(
+                                            [
+                                                max(0, hw["left"] - 6),
+                                                max(0, hw["top"] - 6),
+                                                min(iw, hw["left"] + hw["width"] + 6),
+                                                min(ih, hw["top"] + hw["height"] + 6),
+                                            ],
+                                            fill=fill_val,
+                                        )
+                                    if lx1 - lx0 >= 40 and ly1 - ly0 >= 20:
+                                        crop_targets.append(
+                                            masked.crop((lx0, ly0, lx1, ly1))
+                                        )
+                                    crop_targets.append(masked)
+                                except Exception:
+                                    pass
+
+                            candidate_boxes: list[tuple[int, int, int, int]] = []
+                            if lx1 - lx0 >= 40 and ly1 - ly0 >= 20:
+                                candidate_boxes.append((lx0, ly0, lx1, ly1))
+                            top_low = [
+                                w
+                                for w in low_ws
+                                if (w["top"] + w["height"] / 2) <= ih * 0.55
+                            ]
+                            bot_low = [
+                                w
+                                for w in low_ws
+                                if (w["top"] + w["height"] / 2) >= ih * 0.45
+                            ]
+                            if top_low and len(top_low) < len(low_ws):
+                                tx0 = max(0, min(w["left"] for w in top_low) - 24)
+                                ty0 = max(0, min(w["top"] for w in top_low) - 24)
+                                tx1 = min(
+                                    iw,
+                                    max(w["left"] + w["width"] for w in top_low) + 24,
+                                )
+                                ty1 = min(
+                                    ih,
+                                    max(w["top"] + w["height"] for w in top_low) + 24,
+                                )
+                                if tx1 - tx0 >= 40 and ty1 - ty0 >= 20:
+                                    candidate_boxes.append((tx0, ty0, tx1, ty1))
+                            if bot_low and len(bot_low) < len(low_ws):
+                                bx0 = max(0, min(w["left"] for w in bot_low) - 24)
+                                by0 = max(0, min(w["top"] for w in bot_low) - 24)
+                                bx1 = min(
+                                    iw,
+                                    max(w["left"] + w["width"] for w in bot_low) + 24,
+                                )
+                                by1 = min(
+                                    ih,
+                                    max(w["top"] + w["height"] for w in bot_low) + 24,
+                                )
+                                if bx1 - bx0 >= 40 and by1 - by0 >= 20:
+                                    candidate_boxes.append((bx0, by0, bx1, by1))
+                            candidate_boxes.append((0, 0, iw, int(ih * 0.55)))
+                            candidate_boxes.append((0, int(ih * 0.45), iw, ih))
+                            for cbox in candidate_boxes:
+                                try:
+                                    crop_targets.append(img_proc.crop(cbox))
+                                except Exception:
+                                    continue
+                    except Exception:
+                        pass
+
+                # On bilingual pages (both low_ws and high_ws present), full-page OSD
+                # blends Latin + non-Latin histograms (voting "Latin" or "Cyrillic"),
+                # so probe the isolated low-confidence crop(s) BEFORE full-page OSD.
+                probe_targets: list[Any] = []
+                if low_ws and high_ws and crop_targets:
+                    probe_targets.extend(crop_targets)
+                    if not osd_checked:
+                        probe_targets.append(img_proc)
+                else:
+                    if not osd_checked:
+                        probe_targets.append(img_proc)
+                    probe_targets.extend(crop_targets)
+
+                tried_scripts: set[str] = set()
+                best_rerun: (
+                    tuple[
+                        float,
+                        str,
+                        dict[str, Any],
+                        list[tuple[tuple[int, int, int, int], float]] | None,
+                    ]
+                    | None
+                ) = None
+                installed_langs: set[str] | None = None
+
+                for target_im in probe_targets:
+                    try:
+                        _, cand_scr = _extract_osd_info(
+                            pytesseract, target_im, min_chars=10
+                        )
+                    except Exception:
+                        continue
+                    if (
+                        cand_scr not in _OSD_SCRIPT_TO_TESSERACT
+                        or cand_scr in tried_scripts
+                    ):
+                        continue
+                    tried_scripts.add(cand_scr)
+                    mapped_osd = _OSD_SCRIPT_TO_TESSERACT[cand_scr]
+                    if installed_langs is None:
+                        installed_langs = _get_tesseract_langs()
+                    if mapped_osd not in installed_langs:
+                        continue
+                    cand_lang = _with_english_bilingual(mapped_osd, installed_langs)
+                    try:
+                        data_rerun, lines_rerun = get_raw_data_and_lines(
+                            img_proc, lang=cand_lang
+                        )
+                    except Exception:
+                        continue
+                    r_confs = [
+                        int(data_rerun["conf"][k])
+                        for k in range(len(data_rerun["text"]))
+                        if int(data_rerun["conf"][k]) > 0
+                        and data_rerun["text"][k].strip()
+                    ]
+                    r_mean = (sum(r_confs) / len(r_confs)) if r_confs else 0.0
+                    if best_rerun is None or r_mean > best_rerun[0]:
+                        best_rerun = (r_mean, cand_lang, data_rerun, lines_rerun)
+                    if r_confs and r_mean >= 70.0:
+                        break
+
+                if best_rerun is not None and (
+                    best_rerun[0] > mean_conf or best_rerun[0] >= 60.0
+                ):
+                    _, tess_lang, best_data, best_lines = best_rerun
+                    logger.debug(
+                        "OSD script rerun selected '%s' (conf %.1f -> %.1f)",
+                        tess_lang,
+                        mean_conf,
+                        best_rerun[0],
+                    )
+                    cached_hocr_lines = best_lines
+                    all_words = []
+                    process_data(best_data, "normal")
+                    normal_word_count = _count_words(best_data)
+                    did_script_rerun = True
+
+        # F1.2: auto-detect language from text sample and re-run if needed
+        if effective_source_lang == "auto" and all_words and not did_script_rerun:
             sample_text = " ".join(w["text"] for w in all_words[:50])
             if len(sample_text) > 20:
                 try:
@@ -789,18 +1997,19 @@ def get_segments_hybrid(
                     if mapped and mapped != "eng":
                         installed = _get_tesseract_langs()
                         if mapped in installed:
+                            tess_lang = _with_english_bilingual(mapped, installed)
                             logger.debug(
                                 "Auto-detected lang '%s' → re-running OCR with '%s'",
                                 detected_lang,
-                                mapped,
+                                tess_lang,
                             )
-                            data_rerun = pytesseract.image_to_data(
-                                img_proc,
-                                lang=mapped,
-                                output_type=pytesseract.Output.DICT,
+                            data_rerun, lines_rerun = get_raw_data_and_lines(
+                                img_proc, lang=tess_lang
                             )
+                            cached_hocr_lines = lines_rerun
                             all_words = []
                             process_data(data_rerun, "normal")
+                            normal_word_count = _count_words(data_rerun)
                         else:
                             logger.warning(
                                 "Tesseract lang pack '%s' for detected lang '%s' not installed",
@@ -809,6 +2018,24 @@ def get_segments_hybrid(
                             )
                 except Exception:
                     pass
+
+        # F1.8: skip inverted pass when normal pass already produced dense coverage
+        # or when dark-background inversion was already promoted upfront.
+        _DENSE_THRESHOLD = 30
+        run_inverted = (not used_dark_invert) and (normal_word_count < _DENSE_THRESHOLD)
+        if run_inverted:
+            try:
+                from PIL import ImageOps
+
+                img_inverted = ImageOps.invert(img.convert("RGB"))
+                img_inv_proc = (
+                    _preprocess_image(img_inverted) if use_preproc else img_inverted
+                )
+                data_inverted, _ = get_raw_data_and_lines(img_inv_proc, lang=tess_lang)
+                # F1.8: accept inverted-only words only with conf >= 60
+                process_data(data_inverted, "inverted", min_conf=60)
+            except Exception:
+                pass
 
         all_words.sort(key=lambda w: (w["top"], w["left"]))
 
@@ -897,13 +2124,180 @@ def get_segments_hybrid(
                 w["width"] / len(w["text"]) for w in line if len(w["text"]) > 0
             ]
             med_cw = sorted(char_widths)[len(char_widths) // 2] if char_widths else 10
-            gap_thr = med_cw * 3.5
+            line_hs = sorted(w["height"] for w in line if w["height"] > 0)
+            med_lh = line_hs[len(line_hs) // 2] if line_hs else 12
+
+            def _is_icon_like_chunk(
+                chunk: list[dict[str, Any]], med_h_val: float
+            ) -> bool:
+                if not chunk:
+                    return True
+                vis_chars = sum(
+                    1
+                    for w in chunk
+                    for ch in w["text"]
+                    if ch.isalnum() or unicodedata.category(ch) in ("Mn", "Mc")
+                )
+                mean_c = sum(w["conf"] for w in chunk) / len(chunk)
+                max_wh = max((w["height"] for w in chunk), default=0)
+                return (
+                    vis_chars <= 3
+                    or mean_c < 60.0
+                    or (med_h_val > 0 and max_wh > 1.6 * med_h_val)
+                )
+
+            line_min_top = min(w["top"] for w in line)
+            line_max_bot = max(w["top"] + w["height"] for w in line)
+            gap_thr = max(med_cw * 3.5, med_lh * 1.6)
             cur = [line[0]]
             for i in range(1, len(line)):
+                prev_w = line[i - 1]
+                next_w = line[i]
+                prev_right = prev_w["left"] + prev_w["width"]
+                next_left = next_w["left"]
+                gap = next_left - prev_right
+                should_split = gap > gap_thr
                 if (
-                    line[i]["left"] - (line[i - 1]["left"] + line[i - 1]["width"])
-                    > gap_thr
+                    should_split
+                    and gap <= med_lh * 14.0
+                    and hasattr(img, "crop")
+                    and hasattr(img, "size")
                 ):
+                    right_chunk = [next_w]
+                    for j in range(i + 1, len(line)):
+                        if (
+                            line[j]["left"]
+                            - (line[j - 1]["left"] + line[j - 1]["width"])
+                            > gap_thr
+                        ):
+                            break
+                        right_chunk.append(line[j])
+
+                    if not _is_icon_like_chunk(cur, med_lh) and not _is_icon_like_chunk(
+                        right_chunk, med_lh
+                    ):
+                        try:
+                            iw_g, ih_g = img.size
+                            gx0 = max(0, int(prev_right) + 1)
+                            gx1 = min(int(iw_g), int(next_left) - 1)
+                            gy0 = max(0, int(line_min_top - med_lh * 0.40))
+                            gy1 = min(int(ih_g), int(line_max_bot + med_lh * 0.35))
+                            if gx1 - gx0 >= 8 and gy1 - gy0 >= 6:
+                                gap_rgb = img.crop((gx0, gy0, gx1, gy1)).convert("RGB")
+                                gw_c, gh_c = gap_rgb.size
+                                px_list = list(gap_rgb.getdata())
+                                tot_px = len(px_list)
+                                edge_lumas: list[float] = []
+                                edge_chromas: list[int] = []
+                                if gw_c > 0 and gh_c > 0 and tot_px == gw_c * gh_c:
+                                    for ex in range(gw_c):
+                                        for ey in (0, gh_c - 1):
+                                            er, eg, eb = px_list[ey * gw_c + ex]
+                                            edge_lumas.append(
+                                                (er * 299 + eg * 587 + eb * 114)
+                                                / 1000.0
+                                            )
+                                            edge_chromas.append(
+                                                max(er, eg, eb) - min(er, eg, eb)
+                                            )
+                                if edge_lumas:
+                                    edge_lumas.sort()
+                                    edge_chromas.sort()
+                                    bg_luma = edge_lumas[len(edge_lumas) // 2]
+                                    bg_chroma = edge_chromas[len(edge_chromas) // 2]
+                                else:
+                                    bg_luma = 255.0
+                                    bg_chroma = 0
+                                ink_px = sum(
+                                    1
+                                    for r_v, g_v, b_v in px_list
+                                    if abs(
+                                        (r_v * 299 + g_v * 587 + b_v * 114) / 1000.0
+                                        - bg_luma
+                                    )
+                                    > 45.0
+                                    and abs(
+                                        (max(r_v, g_v, b_v) - min(r_v, g_v, b_v))
+                                        - bg_chroma
+                                    )
+                                    < 60
+                                )
+                                ink_ratio = (ink_px / tot_px) if tot_px > 0 else 0.0
+                                if 0.02 < ink_ratio <= 0.35:
+                                    should_split = False
+                                    from PIL import ImageOps
+
+                                    neighbor_txt = (
+                                        " ".join(w["text"] for w in cur)
+                                        + " "
+                                        + " ".join(w["text"] for w in right_chunk)
+                                    )
+                                    neighbor_fam = _dominant_script_family(neighbor_txt)
+                                    gap_for_ocr = (
+                                        ImageOps.invert(gap_rgb)
+                                        if bg_luma < 110.0
+                                        else gap_rgb
+                                    )
+                                    padded_gap = ImageOps.expand(
+                                        gap_for_ocr, border=16, fill=(255, 255, 255)
+                                    )
+                                    primary_lang = tess_lang.split("+")[0]
+                                    ocr_attempts = [
+                                        (tess_lang, "--psm 7"),
+                                        (tess_lang, "--psm 8"),
+                                    ]
+                                    if primary_lang != tess_lang:
+                                        ocr_attempts.append((primary_lang, "--psm 7"))
+
+                                    for cand_l, psm_cfg in ocr_attempts:
+                                        try:
+                                            rec_txt = pytesseract.image_to_string(
+                                                padded_gap,
+                                                lang=cand_l,
+                                                config=psm_cfg,
+                                            )
+                                        except Exception:
+                                            continue
+                                        if not isinstance(rec_txt, str):
+                                            break
+                                        cleaned_rec = " ".join(rec_txt.split()).strip(
+                                            " '\"‘’“”|"
+                                        )
+                                        if not cleaned_rec:
+                                            continue
+                                        if neighbor_fam is not None:
+                                            ok_script = any(
+                                                ch.isalpha()
+                                                and _classify_alpha_script(ch)
+                                                == neighbor_fam
+                                                for ch in cleaned_rec
+                                            )
+                                        else:
+                                            ok_script = any(
+                                                ch.isalnum() for ch in cleaned_rec
+                                            )
+                                        if ok_script:
+                                            cur.append(
+                                                {
+                                                    "text": cleaned_rec,
+                                                    "left": gx0,
+                                                    "top": int(
+                                                        min(
+                                                            prev_w["top"],
+                                                            next_w["top"],
+                                                        )
+                                                    ),
+                                                    "width": max(1, gx1 - gx0),
+                                                    "height": int(med_lh),
+                                                    "conf": 75,
+                                                    "source": "gap_recovery",
+                                                }
+                                            )
+                                            break
+                        except Exception:
+                            pass
+
+                if should_split:
                     seg_cw = _median_char_width(cur)
                     process_individual_segment(
                         cur,
@@ -915,7 +2309,7 @@ def get_segments_hybrid(
                         measured_char_width=seg_cw,
                     )
                     cur = []
-                cur.append(line[i])
+                cur.append(next_w)
             if cur:
                 seg_cw = _median_char_width(cur)
                 process_individual_segment(
@@ -927,9 +2321,13 @@ def get_segments_hybrid(
                     vision_model,
                     measured_char_width=seg_cw,
                 )
-        # Phase 2: per-line size from Tesseract hOCR
+        # Phase 2: per-line size from Tesseract hOCR (reusing single-pass lines when available)
         try:
-            hocr_lines = _hocr_line_sizes(img_proc)
+            hocr_lines = (
+                cached_hocr_lines
+                if cached_hocr_lines is not None
+                else _hocr_line_sizes(img_proc, lang=tess_lang)
+            )
             if hocr_lines:
                 _assign_hocr_sizes(segments, hocr_lines)
         except Exception as e:
@@ -945,7 +2343,7 @@ def get_segments_hybrid(
 
 
 def process_page(
-    args: "tuple[str, str, int, bool, bool, str, str]",
+    args: "tuple[Any, ...]",
 ) -> "dict[str, Any]":
     """Process one page image and return the extracted slide payload.
 
@@ -958,11 +2356,12 @@ def process_page(
             - force_ocr: Whether to force OCR over digital extraction.
             - vision_model: Name of the AI vision model to use.
             - source_lang: Source language hint (F1.2), default "auto".
+            - pre_digital: Optional pre-extracted (pdf_w, pdf_h, text, words, page_chars).
 
     Returns:
         A dictionary containing the slide number, segments, full text, and image path.
     """
-    # F1.2: unpack optional source_lang with backward-compat default
+    pre_digital = args[7] if len(args) >= 8 else None
     if len(args) >= 7:
         (
             pdf_path_str,
@@ -986,93 +2385,150 @@ def process_page(
     }
 
     try:
-        # 1. Digital Extraction (PDFPlumber)
-        # F1.9: condition is now `not force_ocr` only (AI-OCR checkbox no longer disables digital)
+        # 1. Native Digital Extraction (pypdfium2)
+        # F1.9: condition is `not force_ocr` only (AI-OCR checkbox does not disable digital)
         got_digital = False
         digital_segments: list[dict[str, Any]] = []
         if not force_ocr:
             try:
-                pdfplumber = _get_pdfplumber()
-                with pdfplumber.open(pdf_path_str) as pdf:
-                    page = pdf.pages[i]
-                    text = page.extract_text() or ""
-                    if text and len(text.strip()) > 50:
-                        pdf_w = page.width
-                        pdf_h = page.height
-
-                        pil_image = _get_pillow_image()
-                        img = pil_image.open(image_path)
-                        img_w, img_h = img.size
-
-                        scale_x = img_w / pdf_w
-                        scale_y = img_h / pdf_h
-
-                        page_chars = [
-                            (c["x0"], c["x1"], c["top"], c["bottom"], float(c["size"]))
-                            for c in page.chars
-                            if c.get("size") and c["size"] > 0
-                        ]
-                        page_chars.sort(key=lambda c: c[2])
-
-                        words = page.extract_words()
-                        segments: list[dict[str, Any]] = []
-                        words.sort(key=lambda w: (w["top"], w["x0"]))
-
-                        med_h = (
-                            sorted([w["height"] for w in words])[len(words) // 2]
-                            if words
-                            else 12
+                has_uncovered_images = False
+                if pre_digital is not None:
+                    if len(pre_digital) >= 6:
+                        (
+                            pdf_w,
+                            pdf_h,
+                            text,
+                            words,
+                            page_chars,
+                            has_uncovered_images,
+                        ) = pre_digital[:6]
+                    else:
+                        pdf_w, pdf_h, text, words, page_chars = pre_digital[:5]
+                else:
+                    pdfium = _get_pdfium()
+                    pdf_doc = pdfium.PdfDocument(pdf_path_str)
+                    try:
+                        page = pdf_doc[i]
+                        pdf_w, pdf_h = _get_pdfium_page_size(page)
+                        text, words, page_chars = _extract_digital_words_pdfium(
+                            page, pdf_w, pdf_h
                         )
-                        line_gap = med_h * 0.6
+                        page_area_probe = pdf_w * pdf_h
+                        word_area_probe = sum(
+                            max(0.0, w["x1"] - w["x0"])
+                            * max(0.0, w["bottom"] - w["top"])
+                            for w in words
+                        )
+                        cov_probe = (
+                            (word_area_probe / page_area_probe)
+                            if page_area_probe > 0
+                            else 0.0
+                        )
+                        has_uncovered_images = _page_has_uncovered_raster_images(
+                            page, pdf_w, pdf_h, words, cov_probe
+                        )
+                    finally:
+                        close_doc = getattr(pdf_doc, "close", None)
+                        if callable(close_doc):
+                            try:
+                                close_doc()
+                            except Exception:
+                                pass
 
-                        lines: list[list[dict[str, Any]]] = []
-                        current_line: list[dict[str, Any]] = []
-                        last_top = -9999
+                if (
+                    text
+                    and len(text.strip()) > 50
+                    and _has_corrupted_digital_encoding(text, words)
+                ):
+                    logger.debug(
+                        "Page %d: discarding corrupted digital text layer in favour of OCR",
+                        i + 1,
+                    )
+                elif text and len(text.strip()) > 50:
+                    pil_image = _get_pillow_image()
+                    img = pil_image.open(image_path)
+                    img_w, img_h = img.size
+                    if hasattr(img, "close"):
+                        try:
+                            img.close()
+                        except Exception:
+                            pass
 
-                        for w in words:
-                            if current_line and (w["top"] - last_top) > line_gap:
-                                lines.append(current_line)
-                                current_line = []
-                                last_top = -9999
-                            current_line.append(w)
-                            last_top = w["top"]
-                        if current_line:
-                            lines.append(current_line)
+                    scale_x = img_w / pdf_w
+                    scale_y = img_h / pdf_h
 
-                        for line in lines:
-                            line.sort(key=lambda w: w["x0"])
-                            if not line:
-                                continue
+                    segments: list[dict[str, Any]] = []
+                    words = list(words)
+                    words.sort(key=lambda w: (w["top"], w["x0"]))
 
-                            # F1.10: per-word char width → take median of those ratios
-                            char_widths = [
-                                (w["x1"] - w["x0"]) / max(1, len(w["text"]))
-                                for w in line
-                                if len(w["text"]) > 0
-                            ]
-                            if char_widths:
-                                med_char_w = sorted(char_widths)[len(char_widths) // 2]
-                            else:
-                                med_char_w = med_h * 0.5
+                    med_h = (
+                        sorted([w["height"] for w in words])[len(words) // 2]
+                        if words
+                        else 12
+                    )
 
-                            gap_threshold = med_char_w * 3.5
+                    lines: list[list[dict[str, Any]]] = []
+                    for w in words:
+                        w_h = max(
+                            float(w.get("height") or (w["bottom"] - w["top"])), 1.0
+                        )
+                        w_cy = (w["top"] + w["bottom"]) / 2.0
+                        added = False
+                        for existing_line in lines:
+                            sorted_by_top = sorted(
+                                existing_line, key=lambda lw: lw["top"]
+                            )
+                            mid_lw = sorted_by_top[len(existing_line) // 2]
+                            l_cy = (mid_lw["top"] + mid_lw["bottom"]) / 2.0
+                            sorted_by_h = sorted(
+                                existing_line,
+                                key=lambda lw: (
+                                    lw.get("height") or (lw["bottom"] - lw["top"])
+                                ),
+                            )
+                            mid_h_w = sorted_by_h[len(existing_line) // 2]
+                            l_h = max(
+                                float(
+                                    mid_h_w.get("height")
+                                    or (mid_h_w["bottom"] - mid_h_w["top"])
+                                ),
+                                1.0,
+                            )
+                            if abs(w_cy - l_cy) <= max(l_h, w_h) * 0.5:
+                                existing_line.append(w)
+                                added = True
+                                break
+                        if not added:
+                            lines.append([w])
 
-                            current_chunk = [line[0]]
-                            for idx in range(1, len(line)):
-                                gap = line[idx]["x0"] - line[idx - 1]["x1"]
-                                if gap > gap_threshold:
-                                    segments.append(
-                                        merge_words(
-                                            current_chunk,
-                                            scale_x,
-                                            scale_y,
-                                            img_h,
-                                            page_chars,
-                                        )
-                                    )
-                                    current_chunk = []
-                                current_chunk.append(line[idx])
-                            if current_chunk:
+                    for line in lines:
+                        line.sort(key=lambda w: w["x0"])
+                        if not line:
+                            continue
+
+                        # F1.10: per-word char width → take median of those ratios
+                        char_widths = [
+                            (w["x1"] - w["x0"]) / max(1, len(w["text"]))
+                            for w in line
+                            if len(w["text"]) > 0
+                        ]
+                        if char_widths:
+                            med_char_w = sorted(char_widths)[len(char_widths) // 2]
+                        else:
+                            med_char_w = med_h * 0.5
+
+                        line_hs = sorted(
+                            (w.get("height") or (w["bottom"] - w["top"]))
+                            for w in line
+                            if (w.get("height") or (w["bottom"] - w["top"])) > 0
+                        )
+                        line_med_h = line_hs[len(line_hs) // 2] if line_hs else med_h
+                        gap_threshold = max(med_char_w * 3.5, line_med_h * 1.6)
+
+                        current_chunk = [line[0]]
+                        for idx in range(1, len(line)):
+                            gap = line[idx]["x0"] - line[idx - 1]["x1"]
+                            if gap > gap_threshold:
                                 segments.append(
                                     merge_words(
                                         current_chunk,
@@ -1082,25 +2538,40 @@ def process_page(
                                         page_chars,
                                     )
                                 )
+                                current_chunk = []
+                            current_chunk.append(line[idx])
+                        if current_chunk:
+                            segments.append(
+                                merge_words(
+                                    current_chunk,
+                                    scale_x,
+                                    scale_y,
+                                    img_h,
+                                    page_chars,
+                                )
+                            )
 
-                        # F1.7: check coverage; supplement with OCR when sparse
-                        page_area = pdf_w * pdf_h
-                        digital_word_area = sum(
-                            (w["x1"] - w["x0"]) * (w["bottom"] - w["top"])
-                            for w in words
+                    # F1.7: check coverage; supplement with OCR when sparse
+                    page_area = pdf_w * pdf_h
+                    digital_word_area = sum(
+                        (w["x1"] - w["x0"]) * (w["bottom"] - w["top"]) for w in words
+                    )
+                    digital_coverage = (
+                        digital_word_area / page_area if page_area > 0 else 1.0
+                    )
+
+                    digital_segments = segments
+                    item["full_text"] = text
+
+                    if digital_coverage >= 0.02 and not has_uncovered_images:
+                        item["segments"] = segments
+                        got_digital = True
+                    elif has_uncovered_images:
+                        logger.debug(
+                            "Page %d: supplementing %d digital segments with OCR for embedded raster image(s)",
+                            i + 1,
+                            len(segments),
                         )
-                        digital_coverage = (
-                            digital_word_area / page_area if page_area > 0 else 1.0
-                        )
-
-                        digital_segments = segments
-                        item["full_text"] = text
-
-                        if digital_coverage >= 0.02:
-                            # Good digital coverage — use digital only
-                            item["segments"] = segments
-                            got_digital = True
-                        # else: coverage too sparse → fall through to OCR
 
             except Exception as e:
                 logger.debug("Digital extraction failed on page %d: %s", i, e)
@@ -1260,6 +2731,7 @@ def process_file(
     force_ocr: bool = False,
     vision_model: str = "glm-ocr",
     source_lang: str = "auto",  # F1.2
+    cancel_check: Any | None = None,
 ) -> "Path | None":
     """Extract a PDF, image, or text file into a translation workspace directory.
 
@@ -1276,6 +2748,14 @@ def process_file(
     Returns:
         The output directory path if successful, None otherwise.
     """
+    if not pdf_path.is_file():
+        logger.error("Input path is not a file: %s", pdf_path)
+        return None
+
+    if cancel_check and cancel_check():
+        logger.info("Extraction cancelled before start: %s", pdf_path.name)
+        return None
+
     if folder_name:
         file_stem = folder_name
     else:
@@ -1302,6 +2782,17 @@ def process_file(
         return _process_text_file(pdf_path, doc_dir, progress_callback)
 
     image_paths: list[str] = []
+    pre_extracted: dict[
+        int,
+        tuple[
+            float,
+            float,
+            str,
+            list[dict[str, Any]],
+            list[tuple[float, float, float, float, float]],
+            bool,
+        ],
+    ] = {}
 
     if pdf_path.suffix.lower() in [".jpg", ".jpeg", ".png"]:
         msg = "   -> Processing Single Image..."
@@ -1321,8 +2812,15 @@ def process_file(
         else:
             logger.info(msg)
 
+        page_scales: list[int] | None = None
+        if not force_ocr:
+            page_scales, pre_extracted = _probe_pdf_digital_pages(pdf_path)
+
         try:
-            image_paths = rasterize_pdf(pdf_path, img_dir)
+            if page_scales is not None:
+                image_paths = rasterize_pdf(pdf_path, img_dir, scales=page_scales)
+            else:
+                image_paths = rasterize_pdf(pdf_path, img_dir)
         except Exception as e:
             err = f"Rasterization failed: {e}"
             if progress_callback:
@@ -1331,7 +2829,7 @@ def process_file(
                 logger.error(err)
             return None
 
-    # F1.14: cap pool at 2 workers when use_ai_ocr to avoid overloading Ollama
+    # F1.14: cap workers at 2 when use_ai_ocr to avoid overloading Ollama
     base_cpu = min(os.cpu_count() or 4, 8)
     cpu_count = min(2, base_cpu) if use_ai_ocr else base_cpu
 
@@ -1339,24 +2837,57 @@ def process_file(
     if progress_callback:
         progress_callback(msg, 20)
 
-    tasks = [
-        (str(pdf_path), p, i, use_ai_ocr, force_ocr, vision_model, source_lang)
+    tasks: list[tuple[Any, ...]] = [
+        (
+            str(pdf_path),
+            p,
+            i,
+            use_ai_ocr,
+            force_ocr,
+            vision_model,
+            source_lang,
+            pre_extracted.get(i),
+        )
         for i, p in enumerate(image_paths)
     ]
 
     extracted_data: list[dict[str, Any]] = []
-    with multiprocessing.Pool(processes=cpu_count) as pool:
-        if progress_callback:
-            total = len(tasks)
+    total = len(tasks)
+    if total <= 1:
+        for completed_idx, task in enumerate(tasks, start=1):
+            result = process_page(task)
+            if cancel_check and cancel_check():
+                logger.info("Extraction cancelled mid-run: %s", pdf_path.name)
+                return None
+            extracted_data.append(result)
+            if progress_callback:
+                percent = 20 + int((completed_idx / total) * 60)
+                progress_callback(f"Extracting slide {completed_idx}/{total}", percent)
+    else:
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(cpu_count, total)
+        )
+        cancelled_mid_run = False
+        try:
+            futures = [executor.submit(process_page, t) for t in tasks]
             completed = 0
-            for result in pool.imap(process_page, tasks):
-                extracted_data.append(result)
+            for fut in concurrent.futures.as_completed(futures):
+                if cancel_check and cancel_check():
+                    cancelled_mid_run = True
+                    logger.info("Extraction cancelled mid-run: %s", pdf_path.name)
+                    return None
+                extracted_data.append(fut.result())
                 completed += 1
-                percent = 20 + int((completed / total) * 60)
-                progress_callback(f"Extracting slide {completed}/{total}", percent)
-        else:
-            for result in tqdm(pool.imap(process_page, tasks), total=len(tasks)):
-                extracted_data.append(result)
+                if progress_callback:
+                    percent = 20 + int((completed / total) * 60)
+                    progress_callback(f"Extracting slide {completed}/{total}", percent)
+        finally:
+            executor.shutdown(
+                wait=not cancelled_mid_run, cancel_futures=cancelled_mid_run
+            )
+
+    if cancel_check and cancel_check():
+        return None
 
     extracted_data.sort(key=lambda x: x["slide_num"])
 
@@ -1442,5 +2973,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    multiprocessing.freeze_support()
     main()

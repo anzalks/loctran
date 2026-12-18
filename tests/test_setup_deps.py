@@ -127,6 +127,32 @@ class TestCheckFunctions:
             assert r["installed"] is True
             assert r["running"] is True
 
+    def test_check_ollama_remote_host_without_local_binary(self, monkeypatch):
+        from loctran.setup_deps import check_ollama
+
+        monkeypatch.setenv("OLLAMA_HOST", "http://host.docker.internal:11434")
+        with (
+            patch(
+                "loctran.diagnostics._check_ollama",
+                return_value=(True, "running (host.docker.internal:11434)"),
+            ),
+            patch("loctran.setup_deps.shutil.which", return_value=None),
+        ):
+            r = check_ollama()
+            assert r["installed"] is True
+            assert r["running"] is True
+
+        with (
+            patch(
+                "loctran.diagnostics._check_ollama",
+                return_value=(False, "Ollama is not running"),
+            ),
+            patch("loctran.setup_deps.shutil.which", return_value=None),
+        ):
+            r2 = check_ollama()
+            assert r2["installed"] is False
+            assert r2["running"] is False
+
     def test_check_model(self):
         from loctran.setup_deps import check_model
 
@@ -498,6 +524,43 @@ class TestInstallOllama:
         ):
             result = install_ollama()
             assert result["success"] is True
+
+    def test_ollama_host_set_unreachable_skips_local_install(self, monkeypatch):
+        from loctran.setup_deps import install_ollama
+
+        monkeypatch.setenv("OLLAMA_HOST", "http://host.docker.internal:11434")
+        with (
+            patch(
+                "loctran.setup_deps.check_ollama",
+                return_value={
+                    "installed": False,
+                    "running": False,
+                    "detail": "not running",
+                },
+            ),
+            patch("loctran.setup_deps._run_cmd") as mock_run_cmd,
+            patch("loctran.setup_deps.subprocess.Popen") as mock_popen,
+        ):
+            result = install_ollama()
+
+        assert result["success"] is False
+        assert "OLLAMA_HOST" in result["detail"]
+        assert "host.docker.internal:11434" in result["detail"]
+        mock_run_cmd.assert_not_called()
+        mock_popen.assert_not_called()
+
+    def test_ollama_host_set_reachable_returns_success(self, monkeypatch):
+        from loctran.setup_deps import install_ollama
+
+        monkeypatch.setenv("OLLAMA_HOST", "http://host.docker.internal:11434")
+        with patch(
+            "loctran.setup_deps.check_ollama",
+            return_value={"installed": True, "running": True, "detail": "running"},
+        ):
+            result = install_ollama()
+
+        assert result["success"] is True
+        assert result["detail"] == "Already running"
 
     def test_macos_brew_install_and_start(self):
         from loctran.setup_deps import install_ollama

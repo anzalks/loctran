@@ -51,54 +51,44 @@ def test_merge_words_font_size_out_of_bounds():
     assert "font_px" not in seg
 
 
-def test_regression_bug_pdfplumber_extra_attrs(monkeypatch):
+def test_regression_bug_pdfium_digital_font_size(monkeypatch):
     import loctran.extract as ext
 
+    full_text = "Hello" + (" " * 55) + "World"
+
+    class MockTextPage:
+        def get_text_range(self, *args):
+            return full_text
+
+        def count_chars(self):
+            return len(full_text)
+
+        def get_charbox(self, idx, loose=True):
+            # PDF bottom-up coords on 100x100 page -> top=10, bottom=20
+            x0 = 10.0 + (idx % 10) * 5.0
+            return (x0, 80.0, x0 + 4.5, 90.0)
+
+        def get_font_size(self, idx):
+            return 12.0 if idx % 2 == 0 else 11.98
+
     class MockPage:
-        def __init__(self):
-            self.width = 100
-            self.height = 100
-            self.chars = [
-                {"x0": 10, "x1": 30, "top": 10, "bottom": 20, "size": 12.0},
-                {"x0": 30, "x1": 60, "top": 10, "bottom": 20, "size": 11.98},
-            ]
-            self.called_with_kwargs = None
+        def get_size(self):
+            return (100.0, 100.0)
 
-        def extract_text(self):
-            return "Hello " * 20
-
-        def extract_words(self, **kwargs):
-            self.called_with_kwargs = kwargs
-            return [
-                {
-                    "text": "Hello",
-                    "x0": 10,
-                    "x1": 60,
-                    "top": 10,
-                    "bottom": 20,
-                    "height": 10,
-                }
-            ]
-
-    page_instance = MockPage()
+        def get_textpage(self):
+            return MockTextPage()
 
     class MockPdf:
-        def __init__(self):
-            self.pages = [page_instance]
+        def __getitem__(self, idx):
+            return MockPage()
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-    def mock_get_pdfplumber():
-        class DummyPdfplumber:
+    def mock_get_pdfium():
+        class DummyPdfium:
             @staticmethod
-            def open(path):
+            def PdfDocument(path):
                 return MockPdf()
 
-        return DummyPdfplumber
+        return DummyPdfium
 
     def mock_get_pillow_image():
         class DummyImage:
@@ -111,18 +101,14 @@ def test_regression_bug_pdfplumber_extra_attrs(monkeypatch):
 
         return DummyImage
 
-    monkeypatch.setattr(ext, "_get_pdfplumber", mock_get_pdfplumber)
+    monkeypatch.setattr(ext, "_get_pdfium", mock_get_pdfium)
     monkeypatch.setattr(ext, "_get_pillow_image", mock_get_pillow_image)
 
     res = ext.process_page(("test.pdf", "test.jpg", 0, False, False, "glm-ocr"))
     assert res["segments"]
-
-    assert page_instance.called_with_kwargs == {}
-
     assert len(res["segments"]) == 1
     seg = res["segments"][0]
-    assert seg["text"] == "Hello"
-
+    assert "Hello" in seg["text"]
     assert abs(seg["font_px"] - 120.0) < 0.1
 
 
@@ -146,6 +132,32 @@ def test_hocr_line_sizes(monkeypatch):
     bbox, x_size = lines[0]
     assert bbox == (10, 20, 100, 40)
     assert x_size == 34.5
+
+
+def test_hocr_line_sizes_forwards_non_english_lang(monkeypatch):
+    import loctran.extract as ext
+
+    captured: dict = {}
+    mock_hocr_bytes = (
+        b"<div class='ocr_page'>"
+        b"<span class='ocr_line' title='bbox 5 10 120 38; x_size 28.0'>JP</span>"
+        b"</div>"
+    )
+
+    def mock_image_to_pdf_or_hocr(img, **kwargs):
+        captured["kwargs"] = kwargs
+        return mock_hocr_bytes
+
+    monkeypatch.setattr("pytesseract.image_to_pdf_or_hocr", mock_image_to_pdf_or_hocr)
+
+    lines = ext._hocr_line_sizes("fake_img", lang="jpn")
+    assert captured["kwargs"] == {"lang": "jpn", "extension": "hocr"}
+    assert lines == [((5, 10, 120, 38), 28.0)]
+
+    # English uses default call without lang kwarg
+    captured.clear()
+    ext._hocr_line_sizes("fake_img", lang="eng")
+    assert captured["kwargs"] == {"extension": "hocr"}
 
 
 def test_hocr_assignment():

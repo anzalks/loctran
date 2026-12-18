@@ -31,23 +31,19 @@ keywords = [
 ]
 dependencies = [
   "click>=8.0.0",
-  "tqdm>=4.60.0",
   "langdetect>=1.0.9",
   "ollama>=0.3.0",
   "Pillow>=10.0.0",
   "pytesseract>=0.3.10",
-  "pdfplumber>=0.10.0",
   "pypdfium2>=4.0.0",
   "fastapi>=0.100.0",
   "uvicorn>=0.23.0",
   "python-multipart>=0.0.6",
-  "psutil>=5.9.0",
   "pydantic>=2.0.0",
-  "rich>=13.0.0",
-  "opencv-python-headless>=4.0.0",
 ]
 
 [project.urls]
+"Documentation" = "https://loctran.readthedocs.io/"
 Repository = "https://github.com/anzalks/loctran"
 "Bug Tracker" = "https://github.com/anzalks/loctran/issues"
 
@@ -62,11 +58,20 @@ dev = [
   "playwright",
   "Pillow",
 ]
+docs = [
+  "sphinx>=7.0",
+  "furo>=2024.1.29",
+  "myst-parser>=2.0",
+  "sphinx-copybutton>=0.5",
+]
 
 # Pin lint rules explicitly so ruff upgrades (which expand the default rule
 # set, e.g. 0.16.0) cannot break CI without a deliberate config change.
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [project.scripts]
 loctran = "loctran.cli:cli_entry"

@@ -1,6 +1,9 @@
 recursive-include loctran/server/static *
+recursive-include tests *.py
 
 prune demo
+prune docs/_build
+prune docs/screenshots
 prune scripts
 
 exclude .cursorrules

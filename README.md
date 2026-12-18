@@ -1,105 +1,110 @@
-# Loctran — private AI PDF translator
+<p align="center">
+  <img src="loctran/server/static/logo.svg" alt="Loctran" width="420">
+</p>
+
+# Loctran: Local Document Translator and Converter
 
 [![CI](https://github.com/anzalks/loctran/actions/workflows/release.yml/badge.svg)](https://github.com/anzalks/loctran/actions/workflows/release.yml)
+[![Documentation](https://readthedocs.org/projects/loctran/badge/?version=latest)](https://loctran.readthedocs.io/)
 [![codecov](https://codecov.io/gh/anzalks/loctran/branch/main/graph/badge.svg)](https://codecov.io/gh/anzalks/loctran)
 [![PyPI](https://img.shields.io/pypi/v/loctran)](https://pypi.org/project/loctran/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Python](https://img.shields.io/pypi/pyversions/loctran)](https://pypi.org/project/loctran/)
 
-**Translate PDFs locally. No cloud. No API key. Just Ollama.**
+Loctran translates and converts PDFs, scanned images, and text documents on local hardware using pypdfium2, Tesseract Optical Character Recognition (OCR), and Ollama Large Language Models (LLMs). Files stay on your machine and talk only to your local Ollama server (`127.0.0.1:11434` by default) with zero cloud uploads, telemetry, or external API keys.
+
+Full documentation, configuration tables, security architecture, and Python API reference are hosted on Read the Docs at [loctran.readthedocs.io](https://loctran.readthedocs.io/).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/anzalks/loctran/main/demo/loctran_demo.gif" alt="Loctran demo — upload, translate, view" width="720">
+  <img src="https://raw.githubusercontent.com/anzalks/loctran/main/demo/loctran_demo.gif" alt="Loctran demo: upload, translate, view" width="720">
 </p>
 
-## Features
+## Capabilities
 
-| What it does | Why it matters |
-|---|---|
-| Rasterises PDFs with pypdfium2 | No Poppler / Ghostscript dependency |
-| Dual-pass OCR (Tesseract + inverted image) | Catches light-on-dark and low-contrast text |
-| Batched LLM translation via Ollama | Works with any local chat model |
-| HTML overlay output | Translations positioned over the original layout |
-| Web UI with real-time progress | Upload and translate from any browser |
-| Source language selector | Improve OCR accuracy for non-English documents |
-| Cancel running jobs | Stop long translations without restarting the server |
-| Image-to-PDF conversion | Convert JPG/PNG scans to searchable PDF |
-| PDF compression | Reduce file size without proprietary tools |
-| **100 % local — files never leave your machine** | Full privacy, no API keys, works offline |
+| Capability | Technical Mechanism |
+| --- | --- |
+| Unified PDF rasterization and digital extraction | Renders pages via pypdfium2 at adaptive resolution (`scale=2` / 144 DPI on pure digital pages, `scale=4` / 288 DPI on OCR, broken-`ToUnicode`, and mixed digital-plus-image pages) and reads digital character coordinates directly through PDFium without Poppler, Ghostscript, or pdfplumber |
+| Single-pass hOCR and dark/bilingual OCR handling | Extracts words and line heights in one Tesseract hOCR pass with dark-background normalization, bilingual `<script>+eng` OSD pairing, `+`-combined multi-pack support (`--source-lang hi+ta`), and optional Ollama Vision OCR (`glm-ocr`) for curved seals, calligraphy, or handwriting |
+| Model-aware local translation via Ollama | Routes `translategemma` tags through single-turn passage prompts and general chat models through repaired JSON batches |
+| Layout-preserving HTML overlay output | Positions translated boxes over source page images with perimeter background color sampling, proportional CJK character distribution, and DOM font fitting |
+| Local Web UI (Translator and Converter) | Provides a 3-way `Light / Dark / System` appearance control, 4-stage live progress, cooperative cancellation, byte-budget PDF/image compression, and multi-page PDF-to-image `.zip` export |
+| Strict local security boundary | Enforces `$LOCTRAN_HOME/uploads` path confinement, same-origin Cross-Site Request Forgery (CSRF) checks, and a `script-src 'self'` Content Security Policy (CSP) |
 
 ---
 
 ## Screenshots
 
 | 1. Home | 1.1 PDF Upload |
-|---|---|
+| --- | --- |
 | ![1. Home](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/app_home.png) | ![1.1 PDF Upload](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/pdf_uploaded.png) |
 
 | 2. Translation Configured | 2.1 Translation In Progress |
-|---|---|
+| --- | --- |
 | ![2. Translation Configured](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/translation_configured.png) | ![2.1 Translation In Progress](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/translation_in_progress.png) |
 
 | 3. Result | 3.1 Translation Complete |
-|---|---|
+| --- | --- |
 | ![3. Result](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/result.png) | ![3.1 Translation Complete](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/translation_complete.png) |
 
 ---
 
-## 30-second install
+## Quick Install
 
-The default install includes the Web UI and all dependencies (OCR, OpenCV, Ollama client). A plain `pip install loctran` is enough to start the app.
+`pip install loctran` installs 10 runtime dependencies (CLI, FastAPI Web UI, pypdfium2 rasterizer and digital text extractor, Pillow adaptive preprocessing, pytesseract, and Ollama client) without OpenCV, NumPy, or pdfplumber.
 
 ```bash
 pip install loctran
 ollama pull glm-ocr
 ollama pull translategemma:4b
 loctran
-# opens Web UI at http://127.0.0.1:8000
+# Opens Web UI at http://127.0.0.1:8000
 ```
+
+Translate a single file or an entire folder from the terminal:
 
 ```bash
-# CLI translation example
-loctran translate document.pdf --lang French
+loctran translate document.pdf --lang French --source-lang en
+loctran translate ./scans --lang English --source-lang de --output ./translated
 ```
 
 ---
 
-## How it works
+## Processing Pipeline
 
-```
-PDF
- └─► rasterise pages (pypdfium2)
-      └─► dual-pass OCR (Tesseract normal + inverted)
-           └─► deduplicate & group words into segments
-                └─► batch translate (Ollama LLM)
-                     └─► HTML overlay output
+```text
+PDF / Image / TXT
+ └─► rasterize pages at 144 or 288 DPI and read digital chars (pypdfium2)
+      └─► single-pass Tesseract hOCR (with Pillow adaptive threshold) or Ollama Vision OCR (glm-ocr)
+           └─► deduplicate bounding boxes & merge lines into paragraphs
+                └─► translate segments locally via Ollama (translategemma:4b / 12b)
+                     └─► write self-contained HTML overlay report
 ```
 
-Each page becomes an image with absolutely-positioned translation boxes sized to match the original text bounding boxes. For PDFs with a digital text layer, pdfplumber extracts text directly — no OCR needed.
+Each page renders as an image overlaid with positioned translation boxes sized to the source bounding coordinates. When a PDF carries an embedded digital text layer, pypdfium2 extracts character positions and font sizes directly via `get_textpage()` and rasterizes the background at 144 DPI (`scale=2`) without invoking OCR unless `--force-ocr` or Vision OCR is selected.
 
 ---
 
-## Requirements
+## System Requirements
 
-- **OS**: macOS, Linux, or Windows
-- **Python** ≥ 3.10
-- **Ollama** running locally — [download](https://ollama.com/download)
-- **Tesseract**
+- **Operating system**: macOS, Linux, or Windows
+- **Python**: 3.10, 3.11, 3.12, or 3.13
+- **Ollama**: Local daemon listening on `127.0.0.1:11434` ([ollama.com/download](https://ollama.com/download))
+- **Tesseract OCR**:
   - macOS: `brew install tesseract tesseract-lang`
-  - Linux: `apt install tesseract-ocr tesseract-ocr-all`
-  - Windows: download the installer from [UB Mannheim](https://github.com/UB-Mannheim/tesseract/wiki) or `choco install tesseract`
+  - Debian / Ubuntu: `sudo apt-get install -y tesseract-ocr tesseract-ocr-all`
+  - Windows: [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki) or `choco install tesseract`
 
-On startup, Loctran will try to start Ollama if it is installed and will pull the configured OCR and translation models when they are missing. The first launch still depends on the user having Ollama available and network access for any model downloads.
+On startup, Loctran checks whether an Ollama daemon is already reachable, starts a managed `ollama serve` child process only when none is running, and pulls missing configured models when network access is available.
 
-Run `loctran doctor` to check everything at once:
+Verify all dependencies with `loctran doctor` (or `loctran-doctor`):
 
-```
-loctran-doctor
+```text
+loctran-doctor v0.1.6
 ─────────────────────────────────────
-✓  Python         3.11.9
-✓  Tesseract      5.3.4  (langs: eng fra deu jpn +47)
-✓  Ollama         0.3.1  (running)
-✓  glm-ocr        pulled (2.2 GB)
+✓  Python            3.12.4
+✓  Tesseract         5.3.4  (langs: eng fra deu jpn +47)
+✓  Ollama            0.3.1  (running)
+✓  glm-ocr           pulled (2.2 GB)
 ✓  translategemma:4b pulled (3.3 GB)
 ─────────────────────────────────────
 All required dependencies satisfied.
@@ -109,21 +114,23 @@ All required dependencies satisfied.
 
 ## Web UI
 
-Start the server and open your browser:
+Launch the local browser workspace:
 
 ```bash
 loctran serve
-# → http://localhost:8000
+# -> http://127.0.0.1:8000
 ```
 
-Upload a PDF (up to 50 MB), choose source and target languages, pick an OCR and translation model, then watch the real-time progress bar. Cancel any running job with the cancel button. The translated HTML opens automatically when done.
+- **Appearance**: Switch between `Light`, `Dark`, and `System` in the top toolbar (persisted in `localStorage`, defaulting to `System` with live OS color-scheme tracking).
+- **Translator**: Upload `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files up to 50 MB, select source language (`auto` or 26 explicit ISO language codes) and target language, toggle **Vision OCR** (`glm-ocr`) for complex layouts, monitor the 4-stage pipeline telemetry bar, cancel running jobs cooperatively at any stage, and open the resulting HTML overlay report.
+- **Converter**: Compress PDFs or images toward a target byte budget (`KB` or `MB`), convert JPG/PNG scans into PDFs, or export PDF pages to JPG/PNG images (packaged automatically as `<stem>_compressed_pages.zip` when the PDF has more than 1 page).
 
 ---
 
-## CLI reference
+## CLI & Environment Reference
 
-```
-Usage: loctran [OPTIONS] COMMAND [ARGS]...
+```text
+Usage: loctran [--debug] COMMAND [ARGS]...
 
 Commands:
   serve      Run the local web UI server.
@@ -131,55 +138,73 @@ Commands:
   doctor     Run environment diagnostics for dependencies and models.
 ```
 
+### `loctran serve` Options
+
+- `--host TEXT`: Interface to bind (default `127.0.0.1`).
+- `--port INTEGER`: TCP port (default `8000` from `~/.loctran/config.toml`).
+- `--desktop / --no-desktop`: Auto-shutdown 30 seconds after the last browser tab disconnects (default `--desktop`).
+- `--no-browser`: Start the server without opening a browser window.
+
+### `loctran translate INPUT_PATH` Options
+
+- `INPUT_PATH`: Single file or folder containing `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files.
+- `--lang TEXT`: Target translation language (default `English` from `config.toml`).
+- `--source-lang TEXT`: Source language ISO code, name, or `+`-joined multi-pack code for OCR (default `auto`, e.g. `fr`, `zh-cn`, `hi+ta`).
+- `--model TEXT`: Ollama translation model tag (default `translategemma:4b`).
+- `--ocr-model TEXT`: Ollama vision OCR model tag used with `--use-ai-ocr` (default `glm-ocr`).
+- `--output PATH`: Output directory for generated `<stem>/` folders (default `outputs/` next to the input file, or inside the input directory).
+- `--batch-size INTEGER`: Maximum segments per LLM batch call (default `5`).
+- `--extract-only`: Run rasterization and OCR extraction without translation.
+- `--force-ocr`: Ignore embedded PDF digital text and force OCR across all pages.
+- `--use-ai-ocr`: Route OCR extraction through the Ollama vision model (`--ocr-model`).
+
 ```bash
-# Translate to Spanish using a higher-quality translation model
-loctran translate report.pdf --lang Spanish --model translategemma:12b
+# Translate a French report to Spanish with the 12B TranslateGemma model
+loctran translate report.pdf --lang Spanish --source-lang fr --model translategemma:12b
 
-# Extract text only, save to custom folder
+# Translate a scanned PDF using Ollama Vision OCR
+loctran translate scan.pdf --lang English --force-ocr --use-ai-ocr --ocr-model glm-ocr
+
+# Translate an entire directory of documents with smaller batches
+loctran translate ./papers --lang German --batch-size 3 --output ./papers_de
+
+# Extract OCR text and page images without translation
 loctran translate scan.pdf --extract-only --output ~/Desktop/extracted
-
-# Use smaller batches to avoid context overflow on long documents
-loctran translate book.pdf --lang German --batch-size 3
-
-# Run dependency diagnostics
-loctran doctor
 ```
 
----
+### Key Environment Variables
 
-## FAQ
-
-**Does this send my documents anywhere?**
-No. Everything runs locally on your machine. Loctran talks only to Ollama at `localhost:11434`. No telemetry, no analytics, no cloud.
-
-**Which Ollama models work?**
-Any locally installed Ollama model appears in the Loctran model picker automatically. Run `ollama list` to see what is available. For this project, use `glm-ocr` for OCR and `translategemma:4b` for translation. On 16 GB+ machines, `translategemma:12b` is the higher-quality option.
-
-**What about scanned PDFs?**
-Loctran automatically detects whether a PDF has a digital text layer. If it does, pdfplumber extracts text directly (fast, accurate). If not — or if you pass `--force-ocr` — Tesseract runs a dual-pass OCR (normal + inverted image) to catch light-on-dark text. Pass `--use-ai-ocr` to route OCR through an Ollama vision model for the highest accuracy on complex layouts.
+- `LOCTRAN_HOME`: Runtime directory for `config.toml`, `jobs.db`, `uploads/`, and `outputs/` (default `~/.loctran`).
+- `OLLAMA_HOST`: Ollama server URL for container or remote-host setups (default `http://127.0.0.1:11434`).
+- `LOCTRAN_OLLAMA_TIMEOUT` / `LOCTRAN_TRANSLATE_TIMEOUT`: Vision OCR and translation request timeouts in seconds (default `120`).
+- `LOCTRAN_NUM_CTX`: Token context window passed to Ollama translation calls (default `8192`).
+- `LOCTRAN_TRANSLATE_WORKERS`: Concurrent worker threads for single-turn `translategemma` chunk translation (default `2`).
 
 ---
 
 ## Docker
 
-Loctran needs a running Ollama instance. Inside a container, `localhost` doesn't reach the host, so pass `OLLAMA_HOST`:
+Inside a container, `127.0.0.1` points to the container namespace rather than the host, so pass `OLLAMA_HOST`:
 
 ```bash
 docker build -t loctran .
 
-docker run -p 8000:8000 \
+docker run --rm -p 127.0.0.1:8000:8000 \
   -e OLLAMA_HOST=http://host.docker.internal:11434 \
-  -v ~/Documents:/docs \
+  -v loctran_data:/root/.loctran \
+  -v loctran_reports:/root/Documents \
   loctran
 ```
 
-The container runs with `--no-desktop --no-browser` automatically. Mount a volume at `/docs` to access your files from the Web UI.
+On Linux Docker Engine, add `--add-host=host.docker.internal:host-gateway`. The default image installs 9 common Tesseract language packs (~350 MB smaller than `tesseract-ocr-all`), and you can pass `--build-arg TESSERACT_LANGS="tesseract-ocr-all"` during `docker build` when all ~160 language packs are needed. The container starts with `--no-desktop --no-browser --host 0.0.0.0` automatically.
 
 ---
 
-## Contributing
+## Documentation & Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, running tests, and submitting PRs. Check the [CHANGELOG](CHANGELOG.md) for release history.
+- **Documentation**: [loctran.readthedocs.io](https://loctran.readthedocs.io/) (build locally with `pip install -e ".[docs]"` and `make docs`).
+- **Contributing**: See [CONTRIBUTING.md](CONTRIBUTING.md) for test, lint, type-check, screenshot, and pull request workflows.
+- **Release History**: See [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -187,11 +212,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, running tests, and
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-This project is dual-licensed:
+Loctran is dual-licensed:
 
-- **Open source** — [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You may use, modify, and distribute Loctran under the AGPL, which requires that any modified version or networked service built on Loctran also be released under the AGPL with full source code.
-- **Commercial** — A proprietary license is available for organisations that cannot comply with the AGPL's copyleft obligations. Contact **anzal.ks@gmail.com** for terms.
+- **Open source**: [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-or-later`). You may use, modify, and distribute Loctran under the AGPL, which requires that modified versions or networked services built on Loctran also release full source code under the AGPL.
+- **Commercial**: A proprietary license is available for organizations unable to adopt AGPL copyleft terms. Contact **anzal.ks@gmail.com** for licensing terms.
 
-© 2026 Anzal K Shahul. All rights reserved.
+Copyright (C) 2026 Anzal K. Shahul. All rights reserved.
 
-The recommended AI models (TranslateGemma, GLM-OCR) carry their own licenses. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for details.
+Recommended Ollama models (TranslateGemma and GLM-OCR) carry separate upstream terms documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

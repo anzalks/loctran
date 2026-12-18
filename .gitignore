@@ -27,7 +27,10 @@ test_env/
 *.png
 *.gif
 !docs/screenshots/*.png
+!docs/_static/*.png
+!docs/_static/*.svg
 !loctran/server/static/logo.png
+!loctran/server/static/*.svg
 # Demo assets (GIF is checked in; input PDF is regenerated each run)
 !demo/*.gif
 demo/*.pdf
@@ -72,12 +75,15 @@ rules.md
 **/.github/copilot-instructions.md
 
 
-# Test / coverage / linter caches
+# Test / coverage / linter / docs build caches
+docs/_build/
 .coverage
 htmlcov/
 .pytest_cache/
+.benchmarks/
 .mypy_cache/
 .ruff_cache/
+*.log
 
 # IDEs
 .vscode/
