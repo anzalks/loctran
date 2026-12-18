@@ -63,10 +63,11 @@ def estimate_system_ram_gb() -> float:
             pass
         return 8.0
 
-    if hasattr(os, "sysconf"):
+    sysconf_fn = getattr(os, "sysconf", None)
+    if callable(sysconf_fn):
         try:
-            page_size = int(os.sysconf("SC_PAGE_SIZE"))
-            phys_pages = int(os.sysconf("SC_PHYS_PAGES"))
+            page_size = int(sysconf_fn("SC_PAGE_SIZE"))
+            phys_pages = int(sysconf_fn("SC_PHYS_PAGES"))
             if page_size > 0 and phys_pages > 0:
                 return (page_size * phys_pages) / float(1024**3)
         except (ValueError, OSError, TypeError):

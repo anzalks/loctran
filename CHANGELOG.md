@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-18
+
 ### Added
 - Deterministic vector brand generator (`scripts/generate_logo.py` and `make logo`) producing adaptive light/dark `loctran/server/static/logo.svg`, `loctran/server/static/logo-mark.svg`, and high-resolution transparent `loctran/server/static/logo.png`.
 - Muted macOS Human Interface Guidelines (HIG) Web UI redesign featuring lavender-stone light (`#F5F3F7`) and plum-obsidian dark (`#121016` / `#18151E`) palettes with unified muted-purple accents (`#6B5A8E` / `#9E8EC2`), a 3-way `Light | Dark | System` appearance segmented control with live OS color-scheme sync, `0.5px` Retina hairlines, and a 4-stage pipeline telemetry strip.

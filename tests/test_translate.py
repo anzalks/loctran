@@ -2179,3 +2179,23 @@ class TestTranslatorAndRendererRegressions:
         assert "background:#fffff0" not in rep
         assert "rgb(18,16,22)" in rep
         assert "color: #fff;" in rep
+
+        # 4. Punctuation-spacing-only LLM normalization ("Date : September 03, 2025" ->
+        # "Date: September 03, 2025") is treated as same_lang and not painted over.
+        date_html = get_overlay_html(
+            600,
+            200,
+            "images/slide_1.png",
+            [
+                {
+                    "text": "Date : September 03, 2025",
+                    "translation": "Date: September 03, 2025",
+                    "bbox": [350, 40, 200, 20],
+                    "min_word_height": 18,
+                    "method": "Digital",
+                }
+            ],
+            img_path=dark_img,
+        )
+        assert 'class="translated-box"' not in date_html
+        assert 'class="untranslated-note"' not in date_html

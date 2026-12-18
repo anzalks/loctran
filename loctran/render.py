@@ -225,12 +225,17 @@ def get_overlay_html(
                 base_y0 = mid_y - expected_h / 2.0
                 base_y1 = mid_y + expected_h / 2.0
 
+        alnum_t = "".join(c for c in translation if c.isalnum()).casefold()
+        alnum_o = "".join(c for c in original_text if c.isalnum()).casefold()
         is_same_lang = bool(s.get("same_lang")) or (
             img_path is not None
             and is_translated
             and (
-                " ".join(translation.split()).casefold()
-                == " ".join(original_text.split()).casefold()
+                (
+                    " ".join(translation.split()).casefold()
+                    == " ".join(original_text.split()).casefold()
+                )
+                or (len(alnum_o) >= 4 and alnum_t == alnum_o)
             )
         )
 

@@ -78,11 +78,30 @@ jobs:
       - name: Run integration tests
         run: pytest -q tests/test_integration_ocr.py
 
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install documentation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[docs]"
+
+      - name: Build Sphinx documentation strictly
+        run: python -m sphinx -E -a -W -b html docs /tmp/loctran_sphinx_ci
+
   # --- Release (only on version tags, after all CI passes) ---
 
   build_and_smoke_test:
     name: Build & Smoke Test
-    needs: [test, integration-ocr]
+    needs: [test, integration-ocr, docs]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -115,11 +134,14 @@ jobs:
         run: |
           python -m venv test_env
           test_env/bin/python -m pip install dist/*.whl
+          test_env/bin/loctran --help
           test_env/bin/python -c "
           import loctran
+          import loctran.config
           import loctran.extraction
           import loctran.translate
           import loctran.server
+          import loctran.server.server
           print('version:', loctran.__version__)
           print('all subpackages imported OK')
           "

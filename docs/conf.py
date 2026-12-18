@@ -22,15 +22,7 @@ if str(REPO_ROOT) not in sys.path:
 
 
 def _resolve_release() -> str:
-    """Resolve package version from loctran.__version__ or pyproject.toml."""
-    try:
-        from loctran import __version__ as pkg_version
-    except Exception:
-        pkg_version = "0.0.0.dev0"
-
-    if pkg_version and pkg_version != "0.0.0.dev0":
-        return pkg_version
-
+    """Resolve package version from pyproject.toml or installed metadata."""
     pyproject_path = REPO_ROOT / "pyproject.toml"
     if pyproject_path.is_file():
         with pyproject_path.open("rb") as fh:
@@ -38,6 +30,11 @@ def _resolve_release() -> str:
         proj_ver = data.get("project", {}).get("version")
         if isinstance(proj_ver, str) and proj_ver:
             return proj_ver
+
+    try:
+        from loctran import __version__ as pkg_version
+    except Exception:
+        pkg_version = "0.0.0.dev0"
 
     return pkg_version
 

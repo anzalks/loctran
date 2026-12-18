@@ -2148,3 +2148,143 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         assert "hin+eng" in seen_langs
         assert any("ग्रैजुएट" in s["text"] for s in segs)
         assert "hin+tam" in seen_multi
+
+    def test_pdfimage_get_bounds_outlined_paths_visual_band_and_digital_masking(
+        self, tmp_path
+    ):
+        from PIL import Image, ImageDraw
+
+        import loctran.extract as ext
+
+        # 1. Clean bilingual slash labels ("दूरभाष/Telephone", "भारत/Mumbai") must NOT
+        # false-positive as broken ToUnicode glyph-collision corruption.
+        slash_bilingual = (
+            "मुंबई, भारत/Mumbai, India दूरभाष/Telephone : 022-2278 "
+            "ईमेल/Email : ast@tifr.res.in (समविश्वविद्यालय/Deemed to be University)"
+        )
+        assert not ext._has_corrupted_digital_encoding(
+            slash_bilingual, [{"text": t} for t in slash_bilingual.split()]
+        )
+
+        # 2. Real pypdfium2 PdfImage uses .get_bounds() (not .get_pos())!
+        class RealPdfImageGetBoundsOnly:
+            type = 3
+
+            def get_bounds(self):
+                return (50.0, 280.0, 550.0, 380.0)
+
+        digital_words = [
+            {
+                "text": "TO WHOMSOEVER IT MAY CONCERN",
+                "x0": 150.0,
+                "top": 180.0,
+                "x1": 450.0,
+                "bottom": 200.0,
+                "height": 20.0,
+            }
+        ]
+        page_img_bounds = MagicMock()
+        page_img_bounds.get_objects.return_value = [RealPdfImageGetBoundsOnly()]
+        fake_pdfium = MagicMock()
+        fake_pdfium.raw.FPDF_PAGEOBJ_IMAGE = 3
+        fake_pdfium.raw.FPDF_PAGEOBJ_PATH = 2
+        fake_pdfium.raw.FPDF_PAGEOBJ_FORM = 5
+
+        with patch.object(ext, "_get_pdfium", return_value=fake_pdfium):
+            assert (
+                ext._page_has_uncovered_raster_images(
+                    page_img_bounds, 600.0, 400.0, digital_words, 0.04
+                )
+                is True
+            )
+
+            # 3. Vector-outlined letterhead (24 glyph-sized PdfPathObject curves outside digital words)
+            class OutlinedGlyphPath:
+                type = 2
+
+                def __init__(self, idx: int):
+                    self._idx = idx
+
+                def get_bounds(self):
+                    x = 60.0 + (self._idx % 12) * 14.0
+                    y = 330.0 + (self._idx // 12) * 18.0
+                    return (x, y, x + 9.0, y + 12.0)
+
+            page_paths = MagicMock()
+            page_paths.get_objects.return_value = [
+                OutlinedGlyphPath(k) for k in range(24)
+            ]
+            assert (
+                ext._page_has_uncovered_raster_images(
+                    page_paths, 600.0, 400.0, digital_words, 0.04
+                )
+                is True
+            )
+
+        # 4. Visual scanline fallback (_image_has_uncovered_visual_text) + digital mask_bboxes:
+        # Top letterhead has striped character strokes at y=30..90; digital body is at y=220..260.
+        slide_img = Image.new("RGB", (600, 400), (255, 255, 255))
+        sdraw = ImageDraw.Draw(slide_img)
+        for row_y in (36, 42, 54, 60, 72, 78):
+            for col_x in range(80, 500, 14):
+                sdraw.rectangle([col_x, row_y, col_x + 6, row_y + 4], fill=(70, 70, 70))
+        # Digital body ink at y=185..196, x=160..440 (inside digital_words bbox [150..450, 180..200]!)
+        for col_x in range(160, 440, 12):
+            sdraw.rectangle([col_x, 185, col_x + 5, 196], fill=(10, 10, 10))
+        slide_path = tmp_path / "slide_2.jpg"
+        slide_img.save(slide_path)
+
+        dig_seg = {"text": "Digital body", "bbox": [150.0, 180.0, 300.0, 20.0]}
+        assert ext._image_has_uncovered_visual_text(slide_img, [dig_seg]) is True
+        # When both top & bottom bands are covered by digital segments, returns False!
+        top_cov = {"text": "Top covered", "bbox": [70.0, 25.0, 450.0, 65.0]}
+        assert (
+            ext._image_has_uncovered_visual_text(slide_img, [dig_seg, top_cov]) is False
+        )
+
+        # Verify process_page passes mask_bboxes to get_segments_hybrid and masks digital area
+        seen_masked_pixels: list[tuple[int, int, int]] = []
+        fake_pytess = MagicMock()
+        fake_pytess.Output.DICT = "dict"
+
+        def inspect_masked_hocr(im_obj, lang="eng", extension="hocr"):
+            seen_masked_pixels.append(im_obj.convert("RGB").getpixel((162, 190)))
+            return (
+                "<div class='ocr_page'>"
+                "<span class='ocr_line' title='bbox 80 34 500 50; x_size 18.0'>"
+                "<span class='ocrx_word' title='bbox 80 34 500 50; x_wconf 92'>टाटा मूलभूत संस्थान</span>"
+                "</span></div>"
+            ).encode("utf-8")
+
+        fake_pytess.image_to_pdf_or_hocr.side_effect = inspect_masked_hocr
+
+        pre_dig_6 = (
+            600.0,
+            400.0,
+            "TO WHOMSOEVER IT MAY CONCERN " + ("body text " * 6),
+            digital_words,
+            [],
+            False,  # triggers _image_has_uncovered_visual_text fallback!
+        )
+        with (
+            patch.object(ext, "_configure_tesseract_path", return_value=fake_pytess),
+            patch.object(ext, "_get_pillow_image", return_value=Image),
+        ):
+            res = ext.process_page(
+                (
+                    "nonexistent.pdf",
+                    str(slide_path),
+                    1,
+                    False,
+                    False,
+                    "glm-ocr",
+                    "auto",
+                    pre_dig_6,
+                )
+            )
+
+        # Digital body pixel (122, 234) was black (10,10,10) on disk, masked to white (255,255,255) for OCR!
+        assert seen_masked_pixels and seen_masked_pixels[0] == (255, 255, 255)
+        out_texts = " ".join(s["text"] for s in res["segments"])
+        assert "TO WHOMSOEVER IT MAY CONCERN" in out_texts
+        assert "टाटा मूलभूत संस्थान" in out_texts

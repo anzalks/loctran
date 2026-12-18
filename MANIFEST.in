@@ -1,3 +1,4 @@
+include LICENSE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md CLA.md
 recursive-include loctran/server/static *
 recursive-include tests *.py
 
@@ -5,6 +6,12 @@ prune demo
 prune docs/_build
 prune docs/screenshots
 prune scripts
+prune test_env
+prune outputs
+prune uploads
+prune out.html
+prune graphify-out
+prune .benchmarks
 
 exclude .cursorrules
 exclude SKILL.md

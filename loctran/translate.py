@@ -1688,11 +1688,22 @@ def process_folder(
                                 for s in grp:
                                     tr_txt = (s.get("translation") or "").strip()
                                     orig_txt = (s.get("text") or "").strip()
-                                    if tr_txt and (
-                                        " ".join(tr_txt.split()).casefold()
-                                        == " ".join(orig_txt.split()).casefold()
-                                    ):
-                                        s["same_lang"] = True
+                                    if tr_txt:
+                                        ws_eq = (
+                                            " ".join(tr_txt.split()).casefold()
+                                            == " ".join(orig_txt.split()).casefold()
+                                        )
+                                        alnum_tr = "".join(
+                                            c for c in tr_txt if c.isalnum()
+                                        ).casefold()
+                                        alnum_or = "".join(
+                                            c for c in orig_txt if c.isalnum()
+                                        ).casefold()
+                                        alnum_eq = (
+                                            len(alnum_or) >= 4 and alnum_tr == alnum_or
+                                        )
+                                        if ws_eq or alnum_eq:
+                                            s["same_lang"] = True
 
                 with Image.open(img_path) as img:
                     w, h = img.size

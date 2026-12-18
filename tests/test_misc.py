@@ -848,7 +848,10 @@ class TestLogoGeneratorAndDocs:
         spec.loader.exec_module(conf_mod)
 
         assert conf_mod.project == "Loctran"
-        assert conf_mod.release == loctran.__version__
+        assert conf_mod.release in (
+            pyproject["project"]["version"],
+            loctran.__version__,
+        )
         assert "myst_parser" in conf_mod.extensions
         assert "sphinx.ext.autodoc" in conf_mod.extensions
         assert "sphinx.ext.napoleon" in conf_mod.extensions
@@ -912,7 +915,10 @@ class TestLogoGeneratorAndDocs:
         assert "https://loctran.readthedocs.io/" in readme_text
 
         changelog_text = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
-        assert "## [Unreleased]" in changelog_text
+        assert (
+            "## [Unreleased]" in changelog_text
+            or f"## [{pyproject['project']['version']}]" in changelog_text
+        )
 
         # Ensure stale fictitious filenames from #32 never regress across docs
         doc_texts = [readme_text, changelog_text] + [

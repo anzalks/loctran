@@ -522,7 +522,7 @@ def _extract_digital_words_pdfium(
                 pass
 
 
-_ASCII_GLYPH_COLLISION_SYMS: frozenset[str] = frozenset("&*+[]<>/\\=^~")
+_ASCII_GLYPH_COLLISION_SYMS: frozenset[str] = frozenset("&*+[]<>\\=^~")
 
 
 def _is_pua_char(ch: str) -> bool:
@@ -591,7 +591,7 @@ def _score_corrupted_tokens(tokens: list[str]) -> tuple[int, int]:
             if any(c in _ASCII_GLYPH_COLLISION_SYMS for c in tok):
                 has_collision = True
             if not has_collision:
-                for sub in tok.split("-"):
+                for sub in re.split(r"[-/]", tok):
                     if any(_is_non_latin_script_char(c) for c in sub) and any(
                         ("A" <= c <= "Z") or ("a" <= c <= "z") for c in sub
                     ):
@@ -672,7 +672,7 @@ def _page_has_uncovered_raster_images(
     words: "list[dict[str, Any]]",
     digital_coverage: float,
 ) -> bool:
-    """Return True if *page* has embedded PDF raster images lacking digital text overlay."""
+    """Return True if *page* has embedded images, form XObjects, or outlined glyphs lacking digital text."""
     page_area = pdf_w * pdf_h
     if page_area <= 0:
         return False
@@ -681,29 +681,34 @@ def _page_has_uncovered_raster_images(
         return False
     try:
         pdfium = _get_pdfium()
-        img_obj_type = int(
-            getattr(getattr(pdfium, "raw", None), "FPDF_PAGEOBJ_IMAGE", 3)
-        )
+        raw_mod = getattr(pdfium, "raw", None)
+        img_obj_type = int(getattr(raw_mod, "FPDF_PAGEOBJ_IMAGE", 3))
+        path_obj_type = int(getattr(raw_mod, "FPDF_PAGEOBJ_PATH", 2))
+        form_obj_type = int(getattr(raw_mod, "FPDF_PAGEOBJ_FORM", 5))
         try:
-            objs = list(get_objects(filter=[img_obj_type], max_depth=4))
+            objs = list(get_objects(max_depth=4))
         except TypeError:
             objs = list(get_objects())
     except Exception:
         return False
 
+    uncovered_glyph_paths = 0
     for obj in objs:
         obj_type = getattr(obj, "type", None)
         cls_name = obj.__class__.__name__
-        is_pdf_image = cls_name == "PdfImage" or (
-            isinstance(obj_type, int) and obj_type == img_obj_type
+        is_image_or_form = cls_name in ("PdfImage", "PdfFormObject") or (
+            isinstance(obj_type, int) and obj_type in (img_obj_type, form_obj_type)
         )
-        if not is_pdf_image:
+        is_path = cls_name == "PdfPathObject" or (
+            isinstance(obj_type, int) and obj_type == path_obj_type
+        )
+        if not (is_image_or_form or is_path):
             continue
-        get_pos = getattr(obj, "get_pos", None)
-        if not callable(get_pos):
+        bounds_fn = getattr(obj, "get_bounds", None) or getattr(obj, "get_pos", None)
+        if not callable(bounds_fn):
             continue
         try:
-            pos = get_pos()
+            pos = bounds_fn()
             if not (isinstance(pos, tuple) and len(pos) == 4):
                 continue
             left, bottom_pdf, right, top_pdf = pos
@@ -720,12 +725,29 @@ def _page_has_uncovered_raster_images(
         iy1 = min(float(pdf_h), float(pdf_h) - min(float(bottom_pdf), float(top_pdf)))
         iw = ix1 - ix0
         ih = iy1 - iy0
+
+        if is_path:
+            # Detect vector-outlined text (curves/paths in glyph proportions)
+            if 1.5 <= iw <= 42.0 and 2.5 <= ih <= 42.0 and 0.08 <= (iw / ih) <= 6.0:
+                cx = (ix0 + ix1) * 0.5
+                cy = (iy0 + iy1) * 0.5
+                inside_word = any(
+                    (float(w["x0"]) - 4.0) <= cx <= (float(w["x1"]) + 4.0)
+                    and (float(w["top"]) - 4.0) <= cy <= (float(w["bottom"]) + 4.0)
+                    for w in words
+                )
+                if not inside_word:
+                    uncovered_glyph_paths += 1
+                    if uncovered_glyph_paths >= 20:
+                        return True
+            continue
+
         # Ignore tiny decorative icons / bullets (< 0.5" x 0.25")
         if iw < 36.0 or ih < 18.0:
             continue
         img_area = iw * ih
         img_share = img_area / page_area
-        if img_share < 0.015:
+        if img_share < 0.012:
             continue
         # Full-page scanned background (OCRmyPDF / Acrobat searchable PDF):
         # only supplement with OCR when existing digital text is very sparse (<6%).
@@ -733,8 +755,8 @@ def _page_has_uncovered_raster_images(
             if digital_coverage < 0.06:
                 return True
             continue
-        # Embedded diagram, figure, banner, screenshot, or stamp: check how much
-        # digital word area already lies inside this image rectangle.
+        # Embedded diagram, figure, letterhead banner, screenshot, or stamp:
+        # check how much digital word area already lies inside this rectangle.
         covered_word_area = 0.0
         for w in words:
             ox0 = max(ix0, float(w["x0"]))
@@ -746,6 +768,62 @@ def _page_has_uncovered_raster_images(
         if (covered_word_area / img_area) < 0.15:
             return True
     return False
+
+
+def _image_has_uncovered_visual_text(
+    pil_img: Any, digital_segments: "list[dict[str, Any]]"
+) -> bool:
+    """Detect high-frequency horizontal character edges outside *digital_segments*."""
+    try:
+        if not (hasattr(pil_img, "convert") and hasattr(pil_img, "size")):
+            return False
+        iw, ih = pil_img.size
+        if not (
+            isinstance(iw, int) and isinstance(ih, int) and iw >= 200 and ih >= 200
+        ):
+            return False
+        tw, th = 200, 280
+        gray = pil_img.convert("L").resize((tw, th))
+        vals = sorted(gray.getdata())
+        if not vals:
+            return False
+        bg_val = int(vals[len(vals) // 2])
+        from PIL import ImageDraw
+
+        draw = ImageDraw.Draw(gray)
+        sx = tw / float(iw)
+        sy = th / float(ih)
+        for seg in digital_segments:
+            bb = seg.get("bbox")
+            if not bb or len(bb) < 4:
+                continue
+            bx0 = max(0, int(float(bb[0]) * sx) - 3)
+            by0 = max(0, int(float(bb[1]) * sy) - 3)
+            bx1 = min(tw, int((float(bb[0]) + float(bb[2])) * sx) + 3)
+            by1 = min(th, int((float(bb[1]) + float(bb[3])) * sy) + 3)
+            if bx1 > bx0 and by1 > by0:
+                draw.rectangle([bx0, by0, bx1, by1], fill=bg_val)
+
+        px = list(gray.getdata())
+        text_like_rows = 0
+        # Skip 3% outer page margin to ignore page frame edges
+        x_start = int(tw * 0.04)
+        x_stop = int(tw * 0.96) - 1
+        y_start = int(th * 0.03)
+        y_stop = int(th * 0.97)
+        for ry in range(y_start, y_stop):
+            row_off = ry * tw
+            transitions = 0
+            for rx in range(x_start, x_stop):
+                if abs(px[row_off + rx + 1] - px[row_off + rx]) > 28:
+                    transitions += 1
+            if transitions >= 12:
+                text_like_rows += 1
+                if text_like_rows >= 4:
+                    return True
+        return False
+    except Exception:
+        return False
 
 
 def _probe_pdf_digital_pages(
@@ -1532,6 +1610,7 @@ def get_segments_hybrid(
     use_ai: bool = False,
     vision_model: str = "glm-ocr",
     source_lang: str = "auto",  # F1.2
+    mask_bboxes: "list[list[float]] | None" = None,
 ) -> "list[dict[str, Any]]":
     """Extract text segments from an image using single-pass Tesseract hOCR.
 
@@ -1622,6 +1701,50 @@ def get_segments_hybrid(
 
     try:
         img = pil_image.open(image_path)
+        if mask_bboxes and hasattr(img, "copy") and hasattr(img, "size"):
+            try:
+                iw_m, ih_m = img.size
+                if (
+                    isinstance(iw_m, int)
+                    and isinstance(ih_m, int)
+                    and iw_m > 0
+                    and ih_m > 0
+                ):
+                    from PIL import ImageDraw
+
+                    img = img.copy()
+                    rgb_probe = img.convert("RGB").resize(
+                        (min(32, iw_m), min(32, ih_m))
+                    )
+                    p_samples = list(rgb_probe.getdata())
+                    rs = sorted(p[0] for p in p_samples)
+                    gs = sorted(p[1] for p in p_samples)
+                    bs = sorted(p[2] for p in p_samples)
+                    mid_i = len(p_samples) // 2
+                    med_rgb = (rs[mid_i], gs[mid_i], bs[mid_i])
+                    m_mode0 = getattr(img, "mode", "RGB")
+                    if m_mode0 == "L":
+                        mask_fill: Any = int(
+                            (med_rgb[0] * 299 + med_rgb[1] * 587 + med_rgb[2] * 114)
+                            / 1000
+                        )
+                    elif m_mode0 == "RGBA":
+                        mask_fill = (med_rgb[0], med_rgb[1], med_rgb[2], 255)
+                    else:
+                        if m_mode0 != "RGB":
+                            img = img.convert("RGB")
+                        mask_fill = med_rgb
+                    bdraw = ImageDraw.Draw(img)
+                    for mb in mask_bboxes:
+                        if len(mb) >= 4:
+                            mx0 = max(0, int(float(mb[0])) - 4)
+                            my0 = max(0, int(float(mb[1])) - 4)
+                            mx1 = min(iw_m, int(float(mb[0]) + float(mb[2])) + 4)
+                            my1 = min(ih_m, int(float(mb[1]) + float(mb[3])) + 4)
+                            if mx1 > mx0 and my1 > my0:
+                                bdraw.rectangle([mx0, my0, mx1, my1], fill=mask_fill)
+            except Exception:
+                pass
 
         def _mean_word_conf(d: dict[str, Any]) -> float:
             cs = [
@@ -2448,11 +2571,6 @@ def process_page(
                     pil_image = _get_pillow_image()
                     img = pil_image.open(image_path)
                     img_w, img_h = img.size
-                    if hasattr(img, "close"):
-                        try:
-                            img.close()
-                        except Exception:
-                            pass
 
                     scale_x = img_w / pdf_w
                     scale_y = img_h / pdf_h
@@ -2551,7 +2669,62 @@ def process_page(
                                 )
                             )
 
-                    # F1.7: check coverage; supplement with OCR when sparse
+                    if not has_uncovered_images and _image_has_uncovered_visual_text(
+                        img, segments
+                    ):
+                        has_uncovered_images = True
+
+                    if hasattr(img, "close"):
+                        try:
+                            img.close()
+                        except Exception:
+                            pass
+
+                    # If visual/outlined letterhead was discovered on a scale=2 page,
+                    # upgrade rasterization of this single page to scale=4 (288 DPI).
+                    if (
+                        has_uncovered_images
+                        and pdf_w > 0
+                        and img_w < pdf_w * 3.0
+                        and os.path.isfile(pdf_path_str)
+                    ):
+                        try:
+                            pdfium_up = _get_pdfium()
+                            up_doc = pdfium_up.PdfDocument(pdf_path_str)
+                            try:
+                                up_bmp = up_doc[i].render(scale=4)
+                                up_pil = up_bmp.to_pil()
+                                new_w, new_h = up_pil.size
+                                up_pil.save(image_path, format="JPEG", quality=90)
+                                if hasattr(up_bmp, "close"):
+                                    up_bmp.close()
+                                if hasattr(up_pil, "close"):
+                                    up_pil.close()
+                                if new_w > img_w and img_w > 0 and img_h > 0:
+                                    rx = new_w / float(img_w)
+                                    ry = new_h / float(img_h)
+                                    for dseg in segments:
+                                        dbb = dseg.get("bbox")
+                                        if dbb and len(dbb) >= 4:
+                                            dseg["bbox"] = [
+                                                dbb[0] * rx,
+                                                dbb[1] * ry,
+                                                dbb[2] * rx,
+                                                dbb[3] * ry,
+                                            ]
+                                        if dseg.get("min_word_height"):
+                                            dseg["min_word_height"] *= ry
+                                        if dseg.get("char_width"):
+                                            dseg["char_width"] *= rx
+                                        if dseg.get("font_px"):
+                                            dseg["font_px"] *= ry
+                            finally:
+                                if hasattr(up_doc, "close"):
+                                    up_doc.close()
+                        except Exception:
+                            pass
+
+                    # F1.7: check coverage; supplement with OCR when sparse or mixed
                     page_area = pdf_w * pdf_h
                     digital_word_area = sum(
                         (w["x1"] - w["x0"]) * (w["bottom"] - w["top"]) for w in words
@@ -2568,7 +2741,7 @@ def process_page(
                         got_digital = True
                     elif has_uncovered_images:
                         logger.debug(
-                            "Page %d: supplementing %d digital segments with OCR for embedded raster image(s)",
+                            "Page %d: supplementing %d digital segments with OCR for uncovered visual/image content",
                             i + 1,
                             len(segments),
                         )
@@ -2577,12 +2750,30 @@ def process_page(
                 logger.debug("Digital extraction failed on page %d: %s", i, e)
 
         if not got_digital:
-            ocr_segs = get_segments_hybrid(
-                image_path,
-                use_ai=use_ai_ocr,
-                vision_model=vision_model,
-                source_lang=source_lang,
-            )
+            dig_masks = [list(db["bbox"]) for db in digital_segments if db.get("bbox")]
+            if dig_masks:
+                try:
+                    ocr_segs = get_segments_hybrid(
+                        image_path,
+                        use_ai=use_ai_ocr,
+                        vision_model=vision_model,
+                        source_lang=source_lang,
+                        mask_bboxes=dig_masks,
+                    )
+                except TypeError:
+                    ocr_segs = get_segments_hybrid(
+                        image_path,
+                        use_ai=use_ai_ocr,
+                        vision_model=vision_model,
+                        source_lang=source_lang,
+                    )
+            else:
+                ocr_segs = get_segments_hybrid(
+                    image_path,
+                    use_ai=use_ai_ocr,
+                    vision_model=vision_model,
+                    source_lang=source_lang,
+                )
 
             # F1.7: merge OCR with sparse digital segments (non-overlapping only)
             if digital_segments:
