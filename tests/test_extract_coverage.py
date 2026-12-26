@@ -2004,6 +2004,88 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         fake_pytess.image_to_string.assert_called_once()
         assert fake_pytess.image_to_string.call_args[1]["config"] == "--psm 7"
 
+    def test_sequential_collisions_exif_single_image_max_pixels_and_temp_cleanup(
+        self, tmp_path, monkeypatch
+    ):
+        import tempfile
+        from PIL import Image
+
+        import loctran.extract as ext
+
+        # 1. process_file sequential _2, _3 collision suffixes
+        txt_src = tmp_path / "memo.txt"
+        txt_src.write_text("Paragraph one.\n\nParagraph two.", encoding="utf-8")
+        out_root = tmp_path / "seq_outputs"
+        d1 = ext.process_file(txt_src, out_root)
+        d2 = ext.process_file(txt_src, out_root)
+        d3 = ext.process_file(txt_src, out_root)
+        assert d1 == out_root / "memo"
+        assert d2 == out_root / "memo_2"
+        assert d3 == out_root / "memo_3"
+
+        # 2. Incremental staging cleanup in process_files_merged leaves 0 temp folders
+        stage_parent = tmp_path / "stage_parent"
+        stage_parent.mkdir()
+        real_mkdtemp = tempfile.mkdtemp
+        monkeypatch.setattr(
+            ext.tempfile,
+            "mkdtemp",
+            lambda prefix="": real_mkdtemp(prefix=prefix, dir=str(stage_parent)),
+        )
+        merged_dir = ext.process_files_merged([txt_src, txt_src], out_root, "clean_m")
+        assert merged_dir == out_root / "clean_m"
+        assert list(stage_parent.iterdir()) == []
+
+        # 3. _prepare_single_slide_image: upright fast copy vs EXIF-rotated & pixel-capped
+        upright_jpg = tmp_path / "upright.jpg"
+        Image.new("RGB", (120, 80), (90, 120, 150)).save(upright_jpg, "JPEG")
+        upright_dst = tmp_path / "upright_out.jpg"
+        ext._prepare_single_slide_image(upright_jpg, upright_dst)
+        assert upright_dst.read_bytes() == upright_jpg.read_bytes()
+
+        rot_jpg = tmp_path / "rot6.jpg"
+        im_rot = Image.new("RGB", (220, 110), (140, 90, 60))
+        exif = im_rot.getexif()
+        exif[0x0112] = 6
+        im_rot.save(rot_jpg, "JPEG", exif=exif.tobytes())
+        im_rot.close()
+
+        monkeypatch.setattr(ext, "MAX_EXTRACT_PAGE_PIXELS", 12_000)
+        rot_dst = tmp_path / "rot6_out.jpg"
+        ext._prepare_single_slide_image(rot_jpg, rot_dst)
+        with Image.open(rot_dst) as out_im:
+            ow, oh = out_im.size
+            assert ow < oh
+            assert ow * oh <= 12_500
+
+        # 4. rasterize_pdf clamps render scale against MAX_EXTRACT_PAGE_PIXELS
+        pdf_p = tmp_path / "giant.pdf"
+        pdf_p.write_bytes(b"%PDF-1.4")
+        seen_scales: list[float] = []
+
+        fake_bmp = MagicMock()
+        fake_bmp.to_pil.side_effect = lambda: Image.new("RGB", (200, 150), "white")
+        fake_page = MagicMock()
+        fake_page.get_size.return_value = (1000.0, 1200.0)
+        fake_page.render.side_effect = lambda scale=1: (
+            seen_scales.append(float(scale)),
+            fake_bmp,
+        )[1]
+        fake_doc = MagicMock()
+        fake_doc.__len__.return_value = 1
+        fake_doc.__getitem__.return_value = fake_page
+        fake_pdfium = MagicMock()
+        fake_pdfium.PdfDocument.return_value = fake_doc
+
+        rast_out = tmp_path / "rast_out"
+        rast_out.mkdir()
+        with patch.object(ext, "_get_pdfium", return_value=fake_pdfium):
+            imgs = ext.rasterize_pdf(pdf_p, rast_out, scale=4)
+        assert len(imgs) == 1
+        assert seen_scales and seen_scales[0] < 0.5
+        with Image.open(imgs[0]) as rim:
+            assert rim.width * rim.height <= 12_500
+
     def test_mixed_digital_and_embedded_raster_image_supplements_ocr(self, tmp_path):
         from PIL import Image
 

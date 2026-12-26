@@ -1043,6 +1043,72 @@ body {
     text-align: left;
 }
 
+/* --- Output Name Row (smart default placeholder + extension pill) --- */
+.output-name-group {
+    margin-bottom: 14px;
+    text-align: left;
+}
+
+.output-name-group .macos-row-control {
+    width: 300px;
+}
+
+.output-name-input-wrap {
+    display: flex;
+    align-items: stretch;
+    height: 32px;
+    border: var(--hairline) solid var(--separator-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface-secondary);
+    overflow: hidden;
+    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.output-name-input-wrap:hover {
+    background: var(--surface-tertiary);
+}
+
+.output-name-input-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2.5px var(--focus-ring);
+}
+
+.control-group .output-name-input-wrap input[type="text"],
+.control-group .output-name-input-wrap input[type="text"]:hover,
+.control-group .output-name-input-wrap input[type="text"]:focus {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+    height: auto;
+    padding: 0 6px 0 10px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--fg);
+}
+
+.output-name-input-wrap input::placeholder {
+    color: var(--fg-tertiary);
+    opacity: 1;
+}
+
+.output-name-ext {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0 10px;
+    border-left: var(--hairline) solid var(--accent-border);
+    background: var(--accent-subtle);
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
 /* --- macOS System Settings Grouped Form --- */
 .controls {
     display: grid;
@@ -2019,6 +2085,15 @@ body {
     .queue-icon-btn {
         width: 44px;
         height: 44px;
+    }
+
+    .output-name-group .macos-row-control {
+        width: 100%;
+    }
+
+    .output-name-input-wrap {
+        height: auto;
+        min-height: 44px;
     }
 
     /* >= 44px Touch Targets on Mobile */

@@ -1054,15 +1054,19 @@ class TestProcessFilesMerged:
             assert slides[2]["image_path"] is None
             assert slides[3]["image_path"] is None
 
-            # Second run into non-empty target directory appends timestamp suffix
+            # Second & third runs into non-empty target directory append sequential _2, _3
             doc_dir_2 = reexported_pfm(
                 [txt_in],
                 out_base,
                 merged_name="combined_pack",
             )
-            assert doc_dir_2 is not None
-            assert doc_dir_2 != doc_dir
-            assert doc_dir_2.name.startswith("combined_pack_")
+            doc_dir_3 = reexported_pfm(
+                [txt_in],
+                out_base,
+                merged_name="combined_pack",
+            )
+            assert doc_dir_2 is not None and doc_dir_2.name == "combined_pack_2"
+            assert doc_dir_3 is not None and doc_dir_3.name == "combined_pack_3"
 
             # source_names overrides UUID-prefixed staged filenames & strips traversal
             staged_a = tmp_path / "e286ff24-1111_alpha.txt"

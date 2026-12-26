@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import inspect
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -118,6 +120,102 @@ def _wait_for_server(url: str, retries: int = 40, delay: float = 0.25) -> bool:
 
 _SUPPORTED_INPUT_EXTS: tuple[str, ...] = (".pdf", ".jpg", ".jpeg", ".png", ".txt")
 _SUPPORTED_CONVERT_EXTS: tuple[str, ...] = (".pdf", ".jpg", ".jpeg", ".png")
+_UNSAFE_STEM_RE = re.compile(r"[^a-zA-Z0-9._\-]")
+_SERIES_STEM_RE = re.compile(r"^(.{3,}?)[._\- ]+\d+$")
+_KNOWN_OUTPUT_SUFFIXES: tuple[str, ...] = (
+    "/index.html",
+    ".jpeg",
+    ".html",
+    ".pdf",
+    ".zip",
+    ".jpg",
+    ".png",
+)
+
+
+def _safe_stem_or_default(raw_stem: str, default: str = "document") -> str:
+    trimmed = raw_stem.strip()
+    if not trimmed:
+        return default
+    cleaned = _UNSAFE_STEM_RE.sub("_", Path(trimmed).name).strip("._")
+    return cleaned or default
+
+
+def _suggest_output_stem(filenames: Sequence[str]) -> str:
+    if not filenames:
+        return "document"
+    first_raw_stem = Path(Path(filenames[0]).name).stem
+    first_clean = _safe_stem_or_default(first_raw_stem, "document")
+    if len(filenames) < 2:
+        return first_clean
+
+    shared_base: str | None = None
+    for fn in filenames:
+        raw_stem = Path(Path(fn).name).stem
+        m = _SERIES_STEM_RE.match(raw_stem)
+        if not m:
+            return first_clean
+        cand_base = _safe_stem_or_default(m.group(1), "")
+        if len(cand_base) < 3:
+            return first_clean
+        if shared_base is None:
+            shared_base = cand_base
+        elif cand_base.lower() != shared_base.lower():
+            return first_clean
+    return shared_base or first_clean
+
+
+def _clean_custom_output_stem(raw_name: str | None) -> str | None:
+    if raw_name is None:
+        return None
+    trimmed = raw_name.strip()
+    if not trimmed:
+        return None
+    lower = trimmed.lower()
+    for suffix in _KNOWN_OUTPUT_SUFFIXES:
+        if lower.endswith(suffix):
+            trimmed = trimmed[: len(trimmed) - len(suffix)].strip()
+            break
+    if not trimmed:
+        return None
+    base = Path(trimmed.replace("\\", "/")).name.strip()
+    if not base or base in {".", ".."}:
+        return None
+    cleaned = _UNSAFE_STEM_RE.sub("_", base).strip("._")
+    return cleaned or None
+
+
+def _unique_output_file(directory: Path, stem: str, ext: str) -> Path:
+    norm_ext = ext if ext.startswith(".") else f".{ext}"
+    safe_stem = _safe_stem_or_default(stem, "document")
+    candidate = directory / f"{safe_stem}{norm_ext}"
+    pages_zip = directory / f"{safe_stem}_pages.zip"
+    k = 2
+    while candidate.exists() or pages_zip.exists():
+        candidate = directory / f"{safe_stem}_{k}{norm_ext}"
+        pages_zip = directory / f"{safe_stem}_{k}_pages.zip"
+        k += 1
+    return candidate
+
+
+def _unique_output_dir(directory: Path, stem: str) -> Path:
+    safe_stem = _safe_stem_or_default(stem, "document")
+    candidate = directory / safe_stem
+    k = 2
+    while candidate.exists() and (not candidate.is_dir() or any(candidate.iterdir())):
+        candidate = directory / f"{safe_stem}_{k}"
+        k += 1
+    return candidate
+
+
+def _callable_accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return name in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 def _run_translate(
@@ -132,6 +230,7 @@ def _run_translate(
     use_ai_ocr: bool,
     source_lang: str = "auto",
     merge: bool = False,
+    output_name: str | None = None,
 ) -> int:
     """Run extraction and optional translation for one or more files or folders."""
     if isinstance(input_path, (str, Path)):
@@ -171,13 +270,17 @@ def _run_translate(
         )
         return 1
 
+    custom_stem = _clean_custom_output_stem(output_name)
+    orig_names = [t.name for t in targets]
+
     if merge:
         pfm_fn = _resolve_process_files_merged()
         pfold_fn = _resolve_process_folder() if not extract_only else None
+        merged_name = custom_stem or f"{_suggest_output_stem(orig_names)}_merged"
         doc_dir = pfm_fn(
             targets,
             output_dir,
-            merged_name=f"{targets[0].stem}_merged",
+            merged_name=merged_name,
             force_ocr=force_ocr,
             use_ai_ocr=use_ai_ocr,
             vision_model=vision_model,
@@ -196,15 +299,26 @@ def _run_translate(
     pf_fn = _resolve_process_file()
     pfold_fn = _resolve_process_folder() if not extract_only else None
 
+    target_output_dir = output_dir
+    if custom_stem and len(targets) >= 2:
+        target_output_dir = _unique_output_dir(output_dir, custom_stem)
+        target_output_dir.mkdir(parents=True, exist_ok=True)
+
     failed = 0
     for target in targets:
+        pf_kwargs: dict[str, Any] = {
+            "force_ocr": force_ocr,
+            "use_ai_ocr": use_ai_ocr,
+            "vision_model": vision_model,
+            "source_lang": source_lang,
+        }
+        if custom_stem and len(targets) == 1:
+            pf_kwargs["folder_name"] = custom_stem
+
         doc_dir = pf_fn(
             target,
-            output_dir,
-            force_ocr=force_ocr,
-            use_ai_ocr=use_ai_ocr,
-            vision_model=vision_model,
-            source_lang=source_lang,
+            target_output_dir,
+            **pf_kwargs,
         )
         if not doc_dir:
             click.secho(f"Extraction failed for {target.name}.", fg="red")
@@ -234,6 +348,7 @@ def _run_convert(
     output_format: str = "pdf",
     merge: bool = False,
     output: str | None = None,
+    output_name: str | None = None,
 ) -> int:
     """Run separate or merged document/image compression and format conversion."""
     from loctran.server.compress import format_size, parse_size
@@ -301,29 +416,38 @@ def _run_convert(
         if output_format.startswith(".")
         else f".{output_format.lower()}"
     )
-    first_stem = targets[0].stem or "document"
+    orig_names = [t.name for t in targets]
+    custom_stem = _clean_custom_output_stem(output_name)
+    suggested_stem = _suggest_output_stem(orig_names)
 
     if merge:
-        out_file = output_dir / f"{first_stem}_merged{fmt}"
+        target_stem = custom_stem if custom_stem else f"{suggested_stem}_merged"
+        out_file = _unique_output_file(output_dir, target_stem, fmt)
         result = _resolve_merge_and_compress_files()(
             [str(p) for p in targets],
             str(out_file),
             target_bytes,
         )
     elif len(targets) == 1:
-        out_file = output_dir / f"{first_stem}_compressed{fmt}"
+        first_clean = _safe_stem_or_default(targets[0].stem, "document")
+        target_stem = custom_stem if custom_stem else f"{first_clean}_compressed"
+        out_file = _unique_output_file(output_dir, target_stem, fmt)
         result = _resolve_compress_file()(
             str(targets[0]),
             str(out_file),
             target_bytes,
         )
     else:
-        result = _resolve_batch_compress_files()(
+        bcf_fn = _resolve_batch_compress_files()
+        bcf_kwargs: dict[str, Any] = {"zip_stem": custom_stem or suggested_stem}
+        if _callable_accepts_kwarg(bcf_fn, "exact_zip_stem"):
+            bcf_kwargs["exact_zip_stem"] = bool(custom_stem)
+        result = bcf_fn(
             [(str(p), p.name) for p in targets],
             str(output_dir),
             fmt,
             target_bytes,
-            zip_stem=first_stem,
+            **bcf_kwargs,
         )
 
     actual_out = result.get("output_path", "")
@@ -456,6 +580,13 @@ def serve(
     is_flag=True,
     help="Merge multiple input files into a single translated report.",
 )
+@click.option(
+    "--name",
+    "-n",
+    "output_name",
+    default=None,
+    help="Custom base name for the saved output file, folder, or batch archive.",
+)
 @click.pass_context
 def translate_command(
     ctx: click.Context,
@@ -470,6 +601,7 @@ def translate_command(
     force_ocr: bool,
     use_ai_ocr: bool,
     merge: bool = False,
+    output_name: str | None = None,
 ) -> None:
     """Translate one or more files or folders using local OCR + Ollama."""
     settings = _resolve_load_settings()()
@@ -505,6 +637,7 @@ def translate_command(
             use_ai_ocr=use_ai_ocr,
             source_lang=source_lang,
             merge=merge,
+            output_name=output_name,
         )
     except Exception as exc:
         if ctx.obj.get("debug"):
@@ -546,6 +679,13 @@ def translate_command(
     default=None,
     help="Custom output directory.",
 )
+@click.option(
+    "--name",
+    "-n",
+    "output_name",
+    default=None,
+    help="Custom base name for the saved output file, folder, or batch archive.",
+)
 @click.pass_context
 def convert_command(
     ctx: click.Context,
@@ -554,6 +694,7 @@ def convert_command(
     output_format: str,
     merge: bool,
     output: str | None,
+    output_name: str | None = None,
 ) -> None:
     """Convert and compress one or more PDFs or images."""
     try:
@@ -563,6 +704,7 @@ def convert_command(
             output_format=output_format,
             merge=merge,
             output=output,
+            output_name=output_name,
         )
     except Exception as exc:
         if ctx.obj.get("debug"):

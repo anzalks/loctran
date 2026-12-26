@@ -618,3 +618,397 @@ class TestMultiFileBatchAndMergeCompression:
                 1024 * 1024,
                 cancel_check=lambda: True,
             )
+
+
+class TestSotaQualityAndStreamingCompression:
+    @staticmethod
+    def _make_detailed_photo(path: Path, w: int = 480, h: int = 360) -> Path:
+        from PIL import Image as PILImage, ImageDraw
+
+        raw = bytearray(w * h * 3)
+        idx = 0
+        for y in range(h):
+            for x in range(w):
+                raw[idx] = (x * 5 + y * 3 + ((x ^ y) & 0x3F)) & 0xFF
+                raw[idx + 1] = (x * 3 + y * 7 + ((x * y) & 0x1F)) & 0xFF
+                raw[idx + 2] = (x * 11 + y * 2 + ((x + y * 5) & 0x3F)) & 0xFF
+                idx += 3
+        im = PILImage.frombytes("RGB", (w, h), bytes(raw))
+        draw = ImageDraw.Draw(im)
+        for k in range(10, min(w, h) // 2 - 4, 24):
+            draw.rectangle((k, k, w - k, h - k), outline=(255, 255, 255), width=2)
+        fmt = "PNG" if path.suffix.lower() == ".png" else "JPEG"
+        im.save(str(path), fmt)
+        im.close()
+        return path
+
+    def test_normalized_pdf_geometry_and_max_render_pixels_clamping(self, tmp_path):
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import (
+            _convert_image_to_pdf,
+            _safe_render_scale,
+            _to_upright_png_source,
+            _to_upright_rgb,
+            merge_and_compress_files,
+        )
+
+        # 1. High-resolution 2400x1800 image embeds into <= 842 pt normalized PDF page
+        hi_img = tmp_path / "camera_scan.jpg"
+        PILImage.new("RGB", (2400, 1800), (230, 235, 240)).save(
+            str(hi_img), "JPEG", quality=85
+        )
+
+        single_pdf = tmp_path / "norm_single.pdf"
+        _convert_image_to_pdf(
+            str(hi_img), str(single_pdf), target_size=10 * 1024 * 1024
+        )
+        merged_pdf = tmp_path / "norm_merged.pdf"
+        merge_and_compress_files(
+            [str(hi_img)], str(merged_pdf), target_size=10 * 1024 * 1024
+        )
+
+        for pdf_p in (single_pdf, merged_pdf):
+            doc = pdfium.PdfDocument(str(pdf_p))
+            try:
+                pw, ph = doc[0].get_size()
+                assert max(pw, ph) == pytest.approx(842.0, abs=1.5)
+                assert (pw / ph) == pytest.approx(2400.0 / 1800.0, abs=0.02)
+            finally:
+                doc.close()
+
+        # 2. MAX_RENDER_PIXELS clamping on RGB, PNG alpha, and PDFium render scale
+        big_rgba = PILImage.new("RGBA", (800, 600), (40, 80, 160, 200))
+        try:
+            capped_rgb = _to_upright_rgb(big_rgba, max_pixels=60_000)
+            capped_png = _to_upright_png_source(big_rgba, max_pixels=60_000)
+            try:
+                assert capped_rgb.width * capped_rgb.height <= 61_500
+                assert capped_png.width * capped_png.height <= 61_500
+                assert capped_png.mode == "RGBA"
+            finally:
+                capped_rgb.close()
+                capped_png.close()
+        finally:
+            big_rgba.close()
+
+        huge_page = MagicMock()
+        huge_page.get_size.return_value = (1200.0, 1600.0)
+        clamped_s = _safe_render_scale(huge_page, 3.0, max_pixels=480_000)
+        assert clamped_s < 1.0
+        assert (1200.0 * clamped_s) * (1600.0 * clamped_s) <= 480_001
+
+    def test_binary_searched_quality_png_quantization_and_multipage_image_budget(
+        self, tmp_path
+    ):
+        import zipfile
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import (
+            _convert_image_to_pdf,
+            _convert_pdf_to_images,
+            compress_image_to_size,
+        )
+
+        photo = self._make_detailed_photo(tmp_path / "detail.png", 520, 390)
+
+        # 1. Binary-searched JPEG & single-pass PDF utilize >= 78% of intermediate budget
+        jpg_q95 = tmp_path / "q95.jpg"
+        res_j95 = compress_image_to_size(str(photo), str(jpg_q95), 10 * 1024 * 1024)
+        jpg_budget = int(res_j95["compressed_size"] * 0.55)
+        jpg_fit = tmp_path / "fit.jpg"
+        res_jfit = compress_image_to_size(str(photo), str(jpg_fit), jpg_budget)
+        assert res_jfit["target_met"] is True
+        assert res_jfit["compressed_size"] <= jpg_budget
+        assert res_jfit["compressed_size"] >= int(jpg_budget * 0.78)
+
+        pdf_q95 = tmp_path / "q95.pdf"
+        res_p95 = _convert_image_to_pdf(str(photo), str(pdf_q95), None)
+        pdf_budget = int(res_p95["compressed_size"] * 0.55)
+        pdf_fit = tmp_path / "fit.pdf"
+        res_pfit = _convert_image_to_pdf(str(photo), str(pdf_fit), pdf_budget)
+        assert res_pfit["target_met"] is True
+        assert res_pfit["compressed_size"] <= pdf_budget
+        assert res_pfit["compressed_size"] >= int(pdf_budget * 0.78)
+
+        # 2. Adaptive PNG palette quantization (RGBA FASTOCTREE + RGB MEDIANCUT)
+        rgba_src = tmp_path / "ui_capture.png"
+        rgba_im = PILImage.open(photo).convert("RGBA")
+        rgba_im.putalpha(220)
+        rgba_im.save(str(rgba_src), "PNG", compress_level=1)
+        rgba_im.close()
+
+        png_budget = int(rgba_src.stat().st_size * 0.42)
+        png_fit = tmp_path / "quantized.png"
+        res_png = compress_image_to_size(str(rgba_src), str(png_fit), png_budget)
+        assert res_png["target_met"] is True
+        assert png_fit.stat().st_size <= png_budget
+        assert png_fit.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+        # 3. Multi-page _convert_pdf_to_images distributes per-page budget cleanly
+        multi_pdf = tmp_path / "three_pages.pdf"
+        dest_doc = pdfium.PdfDocument.new()
+        try:
+            for _ in range(3):
+                one_pdf = _convert_image_to_pdf(
+                    str(photo), str(tmp_path / "tmp_p.pdf"), None
+                )
+                src_d = pdfium.PdfDocument(one_pdf["output_path"])
+                try:
+                    dest_doc.import_pages(src_d)
+                finally:
+                    src_d.close()
+            dest_doc.save(str(multi_pdf))
+        finally:
+            dest_doc.close()
+
+        zip_target = 90_000
+        res_mimg = _convert_pdf_to_images(
+            str(multi_pdf), str(tmp_path / "pages_out.jpg"), zip_target
+        )
+        zip_p = Path(res_mimg["output_path"])
+        assert zip_p.is_file()
+        assert res_mimg["compressed_size"] <= zip_target
+        assert res_mimg["target_met"] is True
+        with zipfile.ZipFile(zip_p, "r") as zf:
+            assert len(zf.namelist()) == 3
+        assert list(tmp_path.glob(".loctran_p*")) == []
+
+    def test_streaming_pdf_selective_vector_preservation_and_zip_increments(
+        self, tmp_path
+    ):
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import (
+            _extract_single_page_lossless_size,
+            batch_compress_files,
+            compress_pdf_safe,
+            merge_and_compress_files,
+        )
+
+        # Build a mixed document: Page 0 is a tiny <3 KB page; Page 1 is a heavy photo page
+        tiny_img = tmp_path / "tiny_vec_like.png"
+        PILImage.new("RGB", (40, 40), (255, 255, 255)).save(str(tiny_img), "PNG")
+        heavy_photo = self._make_detailed_photo(tmp_path / "heavy_scan.png", 640, 480)
+
+        uncompressed_merged = tmp_path / "mixed_raw.pdf"
+        merge_and_compress_files(
+            [str(tiny_img), str(heavy_photo)],
+            str(uncompressed_merged),
+            target_size=20 * 1024 * 1024,
+        )
+        raw_sz = uncompressed_merged.stat().st_size
+        budget = int(raw_sz * 0.45)
+
+        streamed_out = tmp_path / "mixed_streamed.pdf"
+        res_stream = compress_pdf_safe(
+            str(uncompressed_merged), str(streamed_out), target_size=budget
+        )
+        assert res_stream["target_met"] is True
+        assert streamed_out.stat().st_size <= budget
+
+        out_doc = pdfium.PdfDocument(str(streamed_out))
+        try:
+            assert len(out_doc) == 2
+            # Page 0 remained compact (< 8 KB) while Page 1 compressed into budget
+            assert _extract_single_page_lossless_size(out_doc, 0) < 8_000
+        finally:
+            out_doc.close()
+
+        # Zero leftover disk candidate files (.loctran_*)
+        assert list(tmp_path.glob(".loctran_*")) == []
+
+        # Hopeless 1-byte target on real 7-page PDF exercises >6-page sampling & best_effort
+        seven_pdf = tmp_path / "seven_raw.pdf"
+        merge_and_compress_files(
+            [str(heavy_photo)] * 7, str(seven_pdf), target_size=50 * 1024 * 1024
+        )
+        res_best_pdf = compress_pdf_safe(
+            str(seven_pdf), str(tmp_path / "seven_best.pdf"), target_size=1
+        )
+        assert res_best_pdf["target_met"] is False
+        assert res_best_pdf["best_effort"] is True
+        assert list(tmp_path.glob(".loctran_*")) == []
+
+        # batch_compress_files exact_zip_stem=True and _2/_3 non-overwriting ZIP safety
+        z_dir = tmp_path / "zip_increments"
+        items = [(str(tiny_img), "a.png"), (str(heavy_photo), "b.png")]
+
+        r_ex1 = batch_compress_files(
+            items,
+            str(z_dir),
+            "pdf",
+            1024 * 1024,
+            zip_stem="ClientBundle",
+            exact_zip_stem=True,
+        )
+        r_ex2 = batch_compress_files(
+            items,
+            str(z_dir),
+            "pdf",
+            1024 * 1024,
+            zip_stem="ClientBundle",
+            exact_zip_stem=True,
+        )
+        assert Path(r_ex1["output_path"]).name == "ClientBundle.zip"
+        assert Path(r_ex2["output_path"]).name == "ClientBundle_2.zip"
+        assert Path(r_ex1["output_path"]).is_file()
+        assert Path(r_ex2["output_path"]).is_file()
+
+        r_def1 = batch_compress_files(
+            items,
+            str(z_dir),
+            "pdf",
+            1024 * 1024,
+            zip_stem="Series",
+            exact_zip_stem=False,
+        )
+        r_def2 = batch_compress_files(
+            items,
+            str(z_dir),
+            "pdf",
+            1024 * 1024,
+            zip_stem="Series",
+            exact_zip_stem=False,
+        )
+        assert Path(r_def1["output_path"]).name == "Series_converted_batch.zip"
+        assert Path(r_def2["output_path"]).name == "Series_converted_batch_2.zip"
+
+    def test_png_lanczos_scales_lossless_repack_and_mode_conversions(self, tmp_path):
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import (
+            _quantize_for_png,
+            _to_upright_png_source,
+            _to_upright_rgb,
+            compress_image_to_size,
+            compress_pdf_safe,
+        )
+
+        # 1. Mode conversions (L, LA, P+transparency, CMYK quantization)
+        gray_im = PILImage.new("L", (40, 40), 120)
+        la_im = PILImage.new("LA", (40, 40), (120, 200))
+        pal_im = PILImage.new("P", (40, 40))
+        pal_im.putpalette([i % 256 for i in range(768)])
+        pal_im.info["transparency"] = 0
+        cmyk_im = PILImage.new("CMYK", (40, 40), (10, 20, 30, 5))
+        try:
+            u_rgb = _to_upright_rgb(gray_im)
+            u_la = _to_upright_png_source(la_im)
+            u_pal = _to_upright_png_source(pal_im)
+            q_cmyk = _quantize_for_png(cmyk_im, 128)
+            try:
+                assert u_rgb.mode == "RGB"
+                assert u_la.mode == "RGBA"
+                assert u_pal.mode == "RGBA"
+                assert q_cmyk.mode == "P"
+            finally:
+                u_rgb.close()
+                u_la.close()
+                u_pal.close()
+                q_cmyk.close()
+        finally:
+            gray_im.close()
+            la_im.close()
+            pal_im.close()
+            cmyk_im.close()
+
+        # 2. PNG multi-scale Lanczos + hopeless target_size=1 search
+        photo_jpg = self._make_detailed_photo(tmp_path / "src_photo.jpg", 220, 180)
+        hopeless_png = tmp_path / "hopeless.png"
+        res_hp = compress_image_to_size(
+            str(photo_jpg), str(hopeless_png), target_size=1
+        )
+        assert res_hp["target_met"] is False
+        assert res_hp["best_effort"] is True
+        assert hopeless_png.is_file()
+
+        # Already-small PNG with hopeless 1-byte target hits F6.4 original-returned guard
+        tiny_png = tmp_path / "tiny1x1.png"
+        PILImage.new("RGB", (1, 1), (0, 0, 0)).save(str(tiny_png), "PNG")
+        res_tp = compress_image_to_size(
+            str(tiny_png), str(tmp_path / "tiny1x1_out.png"), target_size=1
+        )
+        assert res_tp["target_met"] is False
+
+        # 3. Clean-xref lossless vector repack strips trailing PDF bloat without rasterizing
+        bloated_pdf = tmp_path / "bloated.pdf"
+        one_doc = pdfium.PdfDocument.new()
+        try:
+            one_doc.new_page(200, 200)
+            one_doc.save(str(bloated_pdf))
+        finally:
+            one_doc.close()
+        clean_len = bloated_pdf.stat().st_size
+        with open(bloated_pdf, "ab") as bf:
+            bf.write(b"\n%" + b"0" * 40_000)
+
+        repacked_out = tmp_path / "repacked.pdf"
+        res_repack = compress_pdf_safe(
+            str(bloated_pdf), str(repacked_out), target_size=clean_len + 2048
+        )
+        assert res_repack["target_met"] is True
+        assert res_repack.get("info") == "Lossless vector repack"
+
+        # 4. Tiny blank vector PDF that cannot shrink below original_size returns original (F6.4)
+        compact_pdf = tmp_path / "compact_vec.pdf"
+        cdoc = pdfium.PdfDocument.new()
+        try:
+            cdoc.new_page(200, 200)
+            cdoc.save(str(compact_pdf))
+        finally:
+            cdoc.close()
+        res_f64 = compress_pdf_safe(
+            str(compact_pdf), str(tmp_path / "compact_out.pdf"), target_size=10
+        )
+        assert res_f64["target_met"] is False
+        assert res_f64["best_effort"] is False
+
+        # 5. Zero-page PDF & RGBA page render branches handled gracefully
+        from loctran.server.compress import _render_page_rgb
+
+        class _ZeroDoc:
+            def __len__(self) -> int:
+                return 0
+
+            def close(self) -> None:
+                pass
+
+        zero_pdf = tmp_path / "zero_pages.pdf"
+        zero_pdf.write_bytes(b"%PDF-1.4\n" + b"0" * 1024)
+        with (
+            patch(
+                "loctran.server.compress.pdfium.PdfDocument",
+                lambda *_a, **_kw: _ZeroDoc(),
+            ),
+            patch("loctran.server.compress._is_real_pdfium_doc", return_value=True),
+        ):
+            res_zero = compress_pdf_safe(
+                str(zero_pdf), str(tmp_path / "zero_out.pdf"), target_size=100
+            )
+        assert res_zero["target_met"] is False
+
+        class _RgbaBmp:
+            def to_pil(self):
+                return PILImage.new("RGBA", (30, 30), (50, 100, 150, 200))
+
+            def close(self) -> None:
+                pass
+
+        class _RgbaPage:
+            def get_size(self):
+                return (30.0, 30.0)
+
+            def render(self, scale=1.0):
+                return _RgbaBmp()
+
+        rendered_im, eff_dpi = _render_page_rgb([_RgbaPage()], 0, 144)
+        try:
+            assert rendered_im.mode == "RGB"
+            assert eff_dpi == pytest.approx(144.0)
+        finally:
+            rendered_im.close()

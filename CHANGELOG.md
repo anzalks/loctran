@@ -6,12 +6,17 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 - Multi-file upload queue (1 to 50 files with `+ Add files`, drag-and-drop append, up/down reordering, and per-file removal) across both **Translator** and **Converter** in the Web UI, processing files separately by default and exposing an optional one-click **Merge files into one document** / **Merge files into one PDF** switch when 2 or more files are queued.
-- Merged multi-file extraction (`loctran.extraction.process_files_merged`) and separate batch translation index generation (`loctran.translate.write_batch_index_html`), alongside `loctran.server.compress.merge_and_compress_files` (importing vector PDF pages via `pypdfium2.PdfDocument.import_pages`) and `batch_compress_files` (`<first_stem>_converted_batch.zip` plus unpacked files on disk).
+- Custom **Output Name** field with live extension preview in the Web UI, `--name` / `-n` option on `loctran translate` and `loctran convert`, automatic shared-series base detection (`invoice_01.pdf` + `invoice_02.pdf` -> `invoice`), `saved_as` job result metadata, and sequential `_2`, `_3` non-overwriting path increments across single files, folders, and batch `.zip` archives (`exact_zip_stem` support in `batch_compress_files`).
+- Merged multi-file extraction (`loctran.extraction.process_files_merged`) and separate batch translation index generation (`loctran.translate.write_batch_index_html`), alongside `loctran.server.compress.merge_and_compress_files` (importing vector PDF pages via `pypdfium2.PdfDocument.import_pages`) and `batch_compress_files` (`<base>_converted_batch.zip` plus unpacked files on disk).
 - FastAPI `POST /process/batch` and `POST /convert/batch` endpoints validating `$LOCTRAN_HOME/uploads` confinement across every queued item, enforcing a 50-file batch cap, rejecting `.txt` inputs on Converter jobs, and supporting cooperative mid-batch cancellation.
-- CLI multi-file `INPUT_PATH...` and `--merge` support on `loctran translate`, plus a new `loctran convert INPUT_PATHS... [--size 1MB] [--format pdf|jpg|png] [--merge] [--output DIR]` subcommand with lazy imports.
+- CLI multi-file `INPUT_PATH...` and `--merge` support on `loctran translate`, plus a new `loctran convert INPUT_PATHS... [--size 1MB] [--format pdf|jpg|png] [--merge] [--name NAME] [--output DIR]` subcommand with lazy imports.
+
+### Changed
+- Upgraded Converter to `O(1)`-page-RAM streaming (`12 MP` per-page pixel ceiling, disk-backed candidate assembly, deterministic handle closure) with selective lossless preservation of compact vector PDF pages (`<= 48 KB` and within 75% of per-page budget), normalized `<= 842 pt` A4/Letter page geometry for embedded images, single-pass PDF JPEG encoding, binary-searched JPEG quality (`216`..`72` DPI tiers with `Q` in `28..92` for PDFs, `Q` in `28..95` for image-to-PDF, and `Q` in `25..95` for JPEGs), and adaptive `256`/`128`-color PNG palette plus Lanczos compression.
+- Bounded Extractor memory and temporary disk footprint via one-page-at-a-time PDF rasterization (`16 MP` per-page pixel ceiling, `quality=92` slide JPEGs, EXIF upright normalization on rotated photos), sequential `_2`, `_3` folder collision numbering, and incremental per-file move-and-cleanup inside `process_files_merged`.
 
 ### Fixed
-- Image-to-PDF conversions in `_convert_image_to_pdf` and `compress_file` now normalize EXIF camera orientation (`ImageOps.exif_transpose`), composite alpha channels onto white RGB, and enforce `target_size` byte budgets across scales (`1.0x`, `0.85x`, `0.70x`, `0.55x`) and JPEG qualities (`85`, `70`, `50`, `30`).
+- Image-to-PDF conversions in `_convert_image_to_pdf` and `compress_file` now normalize EXIF camera orientation (`ImageOps.exif_transpose`), composite alpha channels onto white RGB, and enforce `target_size` byte budgets via single-pass binary-searched PDF JPEG encoding across scales (`1.0x` down to `0.40x`) and qualities (`28..95`).
 
 ## [0.1.7] - 2026-12-18
 

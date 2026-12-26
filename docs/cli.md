@@ -67,9 +67,10 @@ loctran translate [OPTIONS] INPUT_PATH...
 | `--source-lang TEXT` | String | `auto` | Source document language ISO code, display name, Tesseract pack code, or `+`-joined multi-pack code (such as `fr`, `zh-cn`, `hi+ta`, `hin+tam`, or `auto`). Single non-English codes pair automatically with `+eng` when `eng` is installed. |
 | `--model TEXT` | String | `config.toml` (`translategemma:4b`) | Ollama model tag used for text translation. |
 | `--ocr-model TEXT` | String | `config.toml` (`glm-ocr`) | Ollama vision model tag used when `--use-ai-ocr` is enabled. |
-| `--output PATH` | Path | `outputs/` beside first input | Destination directory for generated `<document_stem>/` (or `<first_stem>_merged/`) output folders. Defaults to `<first_file_parent>/outputs` for file inputs or `<first_dir>/outputs` for a directory input. |
+| `--output PATH` | Path | `outputs/` beside first input | Destination directory for generated `<document_stem>/` (or `<base>_merged/`) output folders. Defaults to `<first_file_parent>/outputs` for file inputs or `<first_dir>/outputs` for a directory input. |
+| `--name TEXT`, `-n TEXT` | String | Smart auto-stem | Custom base name for the output folder and HTML report (strips trailing output extensions if typed). When omitted on 2+ files, numbered sequences such as `page_01.pdf` + `page_02.pdf` collapse to `page_merged`, falling back to `<first_stem>_merged`. |
 | `--batch-size INTEGER` | Integer | `config.toml` (`5`) | Maximum number of segments grouped into each translation chunk. Lower values (such as `2` or `3`) reduce prompt size on dense multi-column pages. |
-| `--merge` | Flag | Off | Combines multiple resolved input files in argument order into a single `<first_stem>_merged/` workspace and one continuous `<first_stem>_merged.html` Translation Report. |
+| `--merge` | Flag | Off | Combines multiple resolved input files in argument order into a single `<base>_merged/` (or `<custom_name>/`) workspace and one continuous HTML Translation Report with incremental temporary-folder cleanup. |
 | `--extract-only` | Flag | Off | Performs page rasterization and text extraction (`input_data.json` and page JPEGs) without running LLM translation. |
 | `--force-ocr` | Flag | Off | Ignores embedded PDF digital text layers and forces OCR across every rasterized page. |
 | `--use-ai-ocr` | Flag | Off | Routes page OCR through the Ollama vision model specified by `--ocr-model` instead of Tesseract. |
@@ -82,7 +83,7 @@ For each processed document `<stem>`, Loctran writes the following artifacts ins
 - `input_data.json`: Extracted page dimensions, bounding boxes, font metrics, and OCR provenance.
 - `<stem>.html`: Self-contained HTML overlay report showing all translated pages (omitted when `--extract-only` is set).
 
-If `<output_dir>/<stem>/` already exists and is not empty, Loctran appends a Unix timestamp to the folder name (`<stem>_<timestamp>/`) instead of overwriting earlier results.
+If `<output_dir>/<stem>/` already exists and is non-empty (or collides with an existing file), Loctran appends a sequential counter (`<stem>_2/`, `<stem>_3/`, ...) instead of overwriting earlier results.
 
 `loctran translate` exits with `0` when every target file finishes and `1` if one or more files fail extraction or translation.
 
@@ -104,13 +105,13 @@ loctran translate dual_script_scan.pdf --lang English --source-lang hi+ta
 # Batch-translate an entire directory of scans separately into a custom output folder
 loctran translate ./scans --lang English --source-lang de --output ./scans_en
 
-# Merge multiple mixed-format inputs in order into one continuous translated report
-loctran translate intro.pdf figure1.png notes.txt --lang English --merge --output ./merged_out
+# Merge multiple mixed-format inputs in order under a custom output name
+loctran translate intro.pdf figure1.png notes.txt --lang English --merge --name project_dossier --output ./merged_out
 ```
 
 ## `loctran convert`
 
-Compresses PDFs and images toward a target byte budget, converts between `PDF`, `JPG`, and `PNG`, and optionally merges multiple inputs into one document without Ghostscript.
+Compresses PDFs and images to maximum visual quality within a target byte budget (preserving compact vector PDF pages losslessly, binary-searching DPI up to `216 DPI` and JPEG quality up to `Q=95`, normalizing embedded images to `<= 842 pt` A4/Letter geometry, and streaming one page at a time in `O(1)` page RAM), converts between `PDF`, `JPG`, and `PNG`, and optionally merges multiple inputs without Ghostscript.
 
 ```text
 loctran convert [OPTIONS] INPUT_PATHS...
@@ -126,8 +127,9 @@ loctran convert [OPTIONS] INPUT_PATHS...
 | --- | --- | --- | --- |
 | `--size TEXT` | String | `1MB` | Target maximum byte budget (for example `500KB`, `1.5MB`, or `10MB`). Applies per file in default separate mode, or to the combined output file when `--merge` is passed. |
 | `--format [pdf\|jpg\|png]` | Choice | `pdf` | Output format (case-insensitive). Multi-page PDFs exported to `jpg` or `png` produce `<stem>_compressed_pages.zip`. |
-| `--merge` | Flag | Off | Imports all resolved PDFs and EXIF-upright images in argument order into one combined document (`<first_stem>_merged.<ext>`) compressed toward `--size`. |
-| `--output PATH` | Path | `outputs/` beside first input | Destination directory for converted files and `<first_stem>_converted_batch.zip` archives. |
+| `--merge` | Flag | Off | Imports all resolved PDFs and EXIF-upright images in argument order into one combined document (`<base>_merged.<ext>`, or `<custom_name>.<ext>` when `--name` is set) compressed toward `--size`. |
+| `--name TEXT`, `-n TEXT` | String | Smart auto-stem | Custom base name for the saved output file or batch `.zip` archive (omits automatic `_compressed`, `_merged`, or `_converted_batch` suffixes when set). Numbered multi-file series (`invoice_01.pdf` + `invoice_02.pdf`) automatically default to `invoice_merged` or `invoice_converted_batch`. Existing files or archives on disk never overwrite and increment to `_2`, `_3`, and so on. |
+| `--output PATH` | Path | `outputs/` beside first input | Destination directory for converted files and batch `.zip` archives. |
 
 ### Conversion Examples
 
@@ -135,11 +137,11 @@ loctran convert [OPTIONS] INPUT_PATHS...
 # Compress a single PDF or convert an image scan into a PDF under 1 MB
 loctran convert scan.jpg --size 1MB --format pdf
 
-# Convert multiple files separately (saves unpacked files plus <first_stem>_converted_batch.zip)
-loctran convert p1.png p2.png annex.pdf --size 750KB --format pdf --output ./converted
+# Convert multiple files separately into a named batch archive (plus unpacked files)
+loctran convert p1.png p2.png annex.pdf --size 750KB --format pdf --name submission_pack --output ./converted
 
-# Merge multiple PDFs and images in order into one compressed PDF under 2 MB
-loctran convert cover.png chapter1.pdf chapter2.pdf --merge --size 2MB --output ./merged
+# Merge numbered scans and PDFs in order into one named PDF compressed under 2 MB
+loctran convert scan_01.png scan_02.png chapter.pdf --merge --size 2MB -n final_packet --output ./merged
 ```
 
 ## `loctran doctor` and `loctran-doctor`

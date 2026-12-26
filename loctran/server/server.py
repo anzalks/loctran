@@ -12,9 +12,10 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Annotated, Any, Dict, Optional, Set
 from urllib.parse import urlparse
 
 import uvicorn
@@ -23,6 +24,7 @@ from fastapi import (
     FastAPI,
     File,
     HTTPException,
+    Query,
     Request,
     UploadFile,
     WebSocket,
@@ -31,7 +33,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from loctran import __version__ as _LOCTRAN_VERSION
 from loctran.config import AppSettings, get_loctran_home, load_settings
@@ -87,6 +89,102 @@ def _sanitize_filename(name: str) -> str:
     basename = Path(name).name
     safe = _UNSAFE_CHARS.sub("_", basename)
     return safe or "upload"
+
+
+_SERIES_STEM_RE = re.compile(r"^(.{3,}?)[._\- ]+\d+$")
+_KNOWN_OUTPUT_SUFFIXES: tuple[str, ...] = (
+    "/index.html",
+    ".jpeg",
+    ".html",
+    ".pdf",
+    ".zip",
+    ".jpg",
+    ".png",
+)
+
+
+def _safe_stem_or_default(raw_stem: str, default: str = "document") -> str:
+    """Sanitize a filename stem, returning ``default`` when empty."""
+    trimmed = raw_stem.strip()
+    if not trimmed:
+        return default
+    cleaned = _sanitize_filename(trimmed).strip("._")
+    if not cleaned or (cleaned == "upload" and trimmed != "upload"):
+        return default
+    return cleaned
+
+
+def suggest_output_stem(filenames: Sequence[str]) -> str:
+    """Suggest a smart default stem across 1 or more input filenames."""
+    if not filenames:
+        return "document"
+    first_raw_stem = Path(Path(filenames[0]).name).stem
+    first_clean = _safe_stem_or_default(first_raw_stem, "document")
+    if len(filenames) < 2:
+        return first_clean
+
+    shared_base: str | None = None
+    for fn in filenames:
+        raw_stem = Path(Path(fn).name).stem
+        m = _SERIES_STEM_RE.match(raw_stem)
+        if not m:
+            return first_clean
+        cand_base = _safe_stem_or_default(m.group(1), "")
+        if len(cand_base) < 3:
+            return first_clean
+        if shared_base is None:
+            shared_base = cand_base
+        elif cand_base.lower() != shared_base.lower():
+            return first_clean
+    return shared_base or first_clean
+
+
+def _clean_custom_output_stem(raw_name: str | None) -> str | None:
+    """Normalize a user-provided custom output name to a safe stem or None."""
+    if raw_name is None:
+        return None
+    trimmed = raw_name.strip()
+    if not trimmed:
+        return None
+    lower = trimmed.lower()
+    for suffix in _KNOWN_OUTPUT_SUFFIXES:
+        if lower.endswith(suffix):
+            trimmed = trimmed[: len(trimmed) - len(suffix)].strip()
+            break
+    if not trimmed:
+        return None
+    base = Path(trimmed.replace("\\", "/")).name.strip()
+    if not base or base in {".", ".."}:
+        return None
+    cleaned = _sanitize_filename(base).strip("._")
+    if not cleaned or (cleaned == "upload" and base != "upload"):
+        return None
+    return cleaned
+
+
+def _unique_output_file(directory: Path, stem: str, ext: str) -> Path:
+    """Return a non-overwriting file path (``<stem><ext>``, ``<stem>_2<ext>``, ...)."""
+    norm_ext = ext if ext.startswith(".") else f".{ext}"
+    safe_stem = _safe_stem_or_default(stem, "document")
+    candidate = directory / f"{safe_stem}{norm_ext}"
+    pages_zip = directory / f"{safe_stem}_pages.zip"
+    k = 2
+    while candidate.exists() or pages_zip.exists():
+        candidate = directory / f"{safe_stem}_{k}{norm_ext}"
+        pages_zip = directory / f"{safe_stem}_{k}_pages.zip"
+        k += 1
+    return candidate
+
+
+def _unique_output_dir(directory: Path, stem: str) -> Path:
+    """Return a non-overwriting directory path (``<stem>``, ``<stem>_2``, ...)."""
+    safe_stem = _safe_stem_or_default(stem, "document")
+    candidate = directory / safe_stem
+    k = 2
+    while candidate.exists() and (not candidate.is_dir() or any(candidate.iterdir())):
+        candidate = directory / f"{safe_stem}_{k}"
+        k += 1
+    return candidate
 
 
 # F5.5: module-level keyword sets shared by endpoint validation and role filter
@@ -253,6 +351,7 @@ def run_pipeline(
     use_ai_ocr: bool = False,
     vision_model: str = "glm-ocr:latest",
     source_lang: str = "auto",  # F5.9
+    output_name: str | None = None,
 ):
     """Background task to run extraction and translation."""
 
@@ -301,8 +400,11 @@ def run_pipeline(
             update_progress("Starting extraction...", 0)
             logger.info(f"Job {job_id}: Started extraction for {file_path.name}")
 
-            # F4.16: Always use original filename stem for the output folder
-            folder_name = Path(original_filename).stem
+            # F4.16: Use custom output stem if supplied, else original filename stem
+            custom_stem = _clean_custom_output_stem(output_name)
+            folder_name = custom_stem or _safe_stem_or_default(
+                Path(original_filename).stem, "document"
+            )
 
             ext_kwargs: dict[str, Any] = {
                 "progress_callback": _ext_progress,
@@ -354,6 +456,11 @@ def run_pipeline(
             update_progress("All done!", 100)
             jobs[job_id]["status"] = JobStatus.COMPLETED
             jobs[job_id]["result_url"] = f"/view/{job_id}/{doc_dir.name}.html"
+            jobs[job_id]["stats"] = {
+                "file_count": 1,
+                "merged": False,
+                "saved_as": Path(jobs[job_id]["result_path"]).name,
+            }
             upsert_job(jobs[job_id])
             logger.info(f"Job {job_id}: Completed successfully")
 
@@ -382,6 +489,7 @@ def run_batch_pipeline(
     vision_model: str = "glm-ocr:latest",
     source_lang: str = "auto",
     merge: bool = False,
+    output_name: str | None = None,
 ) -> None:
     """Background task to run multi-file separate or merged translation."""
     import json as _json
@@ -419,7 +527,9 @@ def run_batch_pipeline(
                     jobs[job_id]["progress"] = percent
                     upsert_job(jobs[job_id])
 
-            first_stem = _sanitize_filename(Path(file_items[0][1]).stem) or "document"
+            orig_names = [orig for _, orig in file_items]
+            custom_stem = _clean_custom_output_stem(output_name)
+            suggested_stem = suggest_output_stem(orig_names)
             n_files = len(file_items)
 
             if n_files == 1 and not merge:
@@ -434,9 +544,12 @@ def run_batch_pipeline(
                 jobs[job_id]["status"] = JobStatus.EXTRACTING
                 update_progress("Starting extraction...", 0)
 
+                single_folder_name = custom_stem or _safe_stem_or_default(
+                    Path(original_filename).stem, "document"
+                )
                 ext_kwargs: dict[str, Any] = {
                     "progress_callback": _ext_progress_single,
-                    "folder_name": Path(original_filename).stem,
+                    "folder_name": single_folder_name,
                     "use_ai_ocr": use_ai_ocr,
                     "vision_model": vision_model,
                     "source_lang": source_lang,
@@ -475,7 +588,11 @@ def run_batch_pipeline(
                 update_progress("All done!", 100)
                 jobs[job_id]["status"] = JobStatus.COMPLETED
                 jobs[job_id]["result_url"] = f"/view/{job_id}/{doc_dir.name}.html"
-                jobs[job_id]["stats"] = {"file_count": 1, "merged": False}
+                jobs[job_id]["stats"] = {
+                    "file_count": 1,
+                    "merged": False,
+                    "saved_as": Path(jobs[job_id]["result_path"]).name,
+                }
                 upsert_job(jobs[job_id])
                 return
 
@@ -490,8 +607,9 @@ def run_batch_pipeline(
                 jobs[job_id]["status"] = JobStatus.EXTRACTING
                 update_progress("Starting merged extraction...", 0)
 
+                merged_name = custom_stem or f"{suggested_stem}_merged"
                 merge_kwargs: dict[str, Any] = {
-                    "merged_name": f"{first_stem}_merged",
+                    "merged_name": merged_name,
                     "force_ocr": False,
                     "use_ai_ocr": use_ai_ocr,
                     "vision_model": vision_model,
@@ -501,7 +619,7 @@ def run_batch_pipeline(
                 if _supports_kwarg(process_files_merged, "cancel_check"):
                     merge_kwargs["cancel_check"] = is_cancelled
                 if _supports_kwarg(process_files_merged, "source_names"):
-                    merge_kwargs["source_names"] = [orig for _, orig in file_items]
+                    merge_kwargs["source_names"] = orig_names
 
                 doc_dir = process_files_merged(
                     [p for p, _ in file_items],
@@ -538,16 +656,19 @@ def run_batch_pipeline(
                 update_progress("All done!", 100)
                 jobs[job_id]["status"] = JobStatus.COMPLETED
                 jobs[job_id]["result_url"] = f"/view/{job_id}/{doc_dir.name}.html"
-                jobs[job_id]["stats"] = {"file_count": n_files, "merged": True}
+                jobs[job_id]["stats"] = {
+                    "file_count": n_files,
+                    "merged": True,
+                    "saved_as": Path(jobs[job_id]["result_path"]).name,
+                }
                 upsert_job(jobs[job_id])
                 return
 
             # Separate multi-file batch mode (n_files >= 2 and not merge)
-            batch_dir = effective_output_root / f"{first_stem}_batch"
-            if batch_dir.exists() and any(batch_dir.iterdir()):
-                batch_dir = (
-                    effective_output_root / f"{first_stem}_batch_{int(time.time())}"
-                )
+            batch_dir = _unique_output_dir(
+                effective_output_root,
+                custom_stem or f"{suggested_stem}_batch",
+            )
             batch_dir.mkdir(parents=True, exist_ok=True)
 
             used_stems: dict[str, int] = {}
@@ -558,7 +679,9 @@ def run_batch_pipeline(
                     _mark_cancelled()
                     return
 
-                base_stem = _sanitize_filename(Path(orig_name).stem) or f"doc_{idx + 1}"
+                base_stem = _safe_stem_or_default(
+                    Path(orig_name).stem, f"doc_{idx + 1}"
+                )
                 stem_count = used_stems.get(base_stem, 0) + 1
                 used_stems[base_stem] = stem_count
                 folder_name = (
@@ -660,7 +783,11 @@ def run_batch_pipeline(
             update_progress("All done!", 100)
             jobs[job_id]["status"] = JobStatus.COMPLETED
             jobs[job_id]["result_url"] = f"/view/{job_id}/index.html"
-            jobs[job_id]["stats"] = {"file_count": n_files, "merged": False}
+            jobs[job_id]["stats"] = {
+                "file_count": n_files,
+                "merged": False,
+                "saved_as": Path(jobs[job_id]["result_path"]).name,
+            }
             upsert_job(jobs[job_id])
             logger.info(f"Job {job_id}: Batch translation completed ({n_files} files)")
 
@@ -687,6 +814,7 @@ def run_batch_conversion(
     output_root: Path | None = None,
     output_format: str = "pdf",
     merge: bool = False,
+    output_name: str | None = None,
 ) -> None:
     """Background task to run multi-file separate or merged conversion."""
 
@@ -734,11 +862,16 @@ def run_batch_conversion(
             fmt = (
                 output_format if output_format.startswith(".") else f".{output_format}"
             )
-            first_stem = _sanitize_filename(Path(file_items[0][1]).stem) or "document"
+            orig_names = [orig for _, orig in file_items]
+            custom_stem = _clean_custom_output_stem(output_name)
+            suggested_stem = suggest_output_stem(orig_names)
 
             if merge:
                 update_progress("Merging and compressing...", 30)
-                merged_out = effective_output_root / f"{first_stem}_merged{fmt}"
+                target_stem = custom_stem if custom_stem else f"{suggested_stem}_merged"
+                merged_out = _unique_output_file(
+                    effective_output_root, target_stem, fmt
+                )
                 result = merge_and_compress_files(
                     [str(p) for p, _ in file_items],
                     str(merged_out),
@@ -747,21 +880,30 @@ def run_batch_conversion(
                 )
             elif len(file_items) == 1:
                 update_progress("Compressing...", 50)
-                single_out = effective_output_root / f"{first_stem}_compressed{fmt}"
+                input_stem = _safe_stem_or_default(Path(orig_names[0]).stem, "document")
+                target_stem = custom_stem if custom_stem else f"{input_stem}_compressed"
+                single_out = _unique_output_file(
+                    effective_output_root, target_stem, fmt
+                )
                 result = compress_file(
                     str(file_items[0][0]),
                     str(single_out),
                     target_bytes,
                 )
             else:
+                bcf_kwargs: dict[str, Any] = {
+                    "zip_stem": custom_stem or suggested_stem,
+                    "cancel_check": is_cancelled,
+                    "progress_cb": update_progress,
+                }
+                if _supports_kwarg(batch_compress_files, "exact_zip_stem"):
+                    bcf_kwargs["exact_zip_stem"] = bool(custom_stem)
                 result = batch_compress_files(
                     [(str(p), orig) for p, orig in file_items],
                     str(effective_output_root),
                     fmt,
                     target_bytes,
-                    zip_stem=first_stem,
-                    cancel_check=is_cancelled,
-                    progress_cb=update_progress,
+                    **bcf_kwargs,
                 )
 
             if is_cancelled():
@@ -783,6 +925,7 @@ def run_batch_conversion(
                 ),
                 "file_count": len(file_items),
                 "merged": bool(merge),
+                "saved_as": Path(jobs[job_id]["result_path"]).name,
             }
             upsert_job(jobs[job_id])
             logger.info(
@@ -816,6 +959,7 @@ def run_conversion(
     target_size_str: str,
     output_root: Path | None = None,
     output_format: str = "pdf",
+    output_name: str | None = None,
 ):
     """Background task to run file compression/conversion."""
 
@@ -861,12 +1005,15 @@ def run_conversion(
             except ValueError as e:
                 raise Exception(f"Invalid target size: {e}")
 
-            input_stem = Path(original_filename).stem
+            input_stem = _safe_stem_or_default(Path(original_filename).stem, "document")
             if not output_format.startswith("."):
                 output_format = f".{output_format}"
 
-            output_filename = f"{input_stem}_compressed{output_format}"
-            output_path = effective_output_root / output_filename
+            custom_stem = _clean_custom_output_stem(output_name)
+            target_stem = custom_stem if custom_stem else f"{input_stem}_compressed"
+            output_path = _unique_output_file(
+                effective_output_root, target_stem, output_format
+            )
 
             update_progress("Compressing...", 50)
 
@@ -890,6 +1037,7 @@ def run_conversion(
                     if result["original_size"] > 0
                     else "0%"
                 ),
+                "saved_as": Path(jobs[job_id]["result_path"]).name,
             }
             upsert_job(jobs[job_id])
             logger.info(
@@ -1452,6 +1600,7 @@ class BatchProcessRequest(BaseModel):
     vision_model: str = "glm-ocr:latest"
     source_lang: str = "auto"
     merge: bool = False
+    output_name: Optional[str] = Field(default=None, max_length=120)
 
 
 class BatchConvertRequest(BaseModel):
@@ -1460,6 +1609,7 @@ class BatchConvertRequest(BaseModel):
     output_format: str
     output_path: Optional[str] = None
     merge: bool = False
+    output_name: Optional[str] = Field(default=None, max_length=120)
 
 
 def _validate_translation_models(model: str, vision_model: str) -> None:
@@ -1511,6 +1661,7 @@ def start_process(
     use_ai_ocr: bool = False,
     vision_model: str = "glm-ocr:latest",
     source_lang: str = "auto",  # F5.9
+    output_name: Annotated[Optional[str], Query(max_length=120)] = None,
 ):
     """Start the translation pipeline."""
     job_id = str(uuid.uuid4())
@@ -1550,6 +1701,7 @@ def start_process(
         use_ai_ocr,
         vision_model,
         source_lang,  # F5.9
+        output_name,
     )
 
     logger.info(f"Queued translation job {job_id} for {filename}")
@@ -1603,6 +1755,7 @@ def start_batch_process(
         req.vision_model,
         req.source_lang,
         req.merge,
+        req.output_name,
     )
 
     logger.info(
@@ -1619,6 +1772,7 @@ def start_conversion(
     output_format: str,
     background_tasks: BackgroundTasks,
     output_path: Optional[str] = None,
+    output_name: Annotated[Optional[str], Query(max_length=120)] = None,
 ):
     """Start the conversion/compression job."""
     job_id = str(uuid.uuid4())
@@ -1652,6 +1806,7 @@ def start_conversion(
         target_size,
         output_root,
         output_format,
+        output_name,
     )
 
     logger.info(f"Queued conversion job {job_id} for {filename}")
@@ -1710,6 +1865,7 @@ def start_batch_conversion(
         output_root,
         req.output_format,
         req.merge,
+        req.output_name,
     )
 
     logger.info(

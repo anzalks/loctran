@@ -27,7 +27,7 @@ Full documentation, configuration tables, security architecture, and Python API 
 | Single-pass hOCR and dark/bilingual OCR handling | Extracts words and line heights in one Tesseract hOCR pass with dark-background normalization, bilingual `<script>+eng` OSD pairing, `+`-combined multi-pack support (`--source-lang hi+ta`), and optional Ollama Vision OCR (`glm-ocr`) for curved seals, calligraphy, or handwriting |
 | Model-aware local translation via Ollama | Routes `translategemma` tags through single-turn passage prompts and general chat models through repaired JSON batches |
 | Layout-preserving HTML overlay output | Positions translated boxes over source page images with perimeter background color sampling, proportional CJK character distribution, and DOM font fitting |
-| Local Web UI (Translator and Converter) | Supports 1 to 50 queued files (separate batching by default or one-click merge), 3-way `Light / Dark / System` appearance, 4-stage live progress, cooperative cancellation, byte-budget PDF/image/image-to-PDF compression, and multi-page or batch `.zip` export |
+| Local Web UI & Converter Engine | Supports 1 to 50 queued files (separate batching or one-click merge), custom/shared-series output naming with `_2`/`_3` non-overwriting increments, selective vector-page preservation with binary-searched quality up to `216 DPI` / `Q=95`, and `O(1)`-page-RAM streaming (`12 MP` / `16 MP` page ceilings) |
 | Strict local security boundary | Enforces `$LOCTRAN_HOME/uploads` path confinement, same-origin Cross-Site Request Forgery (CSRF) checks, and a `script-src 'self'` Content Security Policy (CSP) |
 
 ---
@@ -64,8 +64,8 @@ Translate or convert single files, multi-file batches, or merged documents from 
 
 ```bash
 loctran translate document.pdf --lang French --source-lang en
-loctran translate cover.png report.pdf --lang English --merge
-loctran convert scan1.jpg scan2.jpg --merge --size 1.5MB --format pdf
+loctran translate cover.png report.pdf --lang English --merge --name full_report
+loctran convert scan_01.jpg scan_02.jpg --merge --size 1.5MB --name scans_packet
 ```
 
 ---
@@ -123,8 +123,8 @@ loctran serve
 ```
 
 - **Appearance**: Switch between `Light`, `Dark`, and `System` in the top toolbar (persisted in `localStorage`, defaulting to `System` with live OS color-scheme tracking).
-- **Translator**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files (up to 50 MB each) with drag-and-drop append and up/down reordering, translate files separately by default into a navigable batch `index.html` report or enable **Merge files into one document** for one continuous report, select source language (`auto` or 26 explicit ISO codes) and target language, toggle **Use Vision Model for OCR** (`glm-ocr`) for complex layouts, and cancel running jobs cooperatively at any stage.
-- **Converter**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, or `.png` files, compress PDFs, images, or EXIF-normalized image-to-PDF conversions toward a target byte budget (`KB` or `MB`), convert files separately by default (`<first_stem>_converted_batch.zip` plus unpacked outputs) or enable **Merge files into one PDF** to combine queued files in order within your byte budget, and export multi-page PDFs to images (`<stem>_compressed_pages.zip`).
+- **Translator**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files (up to 50 MB each) with drag-and-drop append and up/down reordering, customize the **Output Name** (with automatic shared-series detection such as `invoice_01.pdf` + `invoice_02.pdf` -> `invoice` and non-overwriting `_2`/`_3` increments), translate files separately by default into a navigable batch `index.html` report or enable **Merge files into one document** for one continuous report, select source and target languages, toggle **Use Vision Model for OCR** (`glm-ocr`), and cancel running jobs cooperatively at any stage.
+- **Converter**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, or `.png` files, maximize visual clarity within your target byte budget (`KB` or `MB`) via lossless passthrough, selective vector-page preservation, normalized `<= 842 pt` photo page geometry, single-pass PDF JPEG embedding, and binary-searched quality (`216`..`72` DPI, `Q` up to `95`, adaptive PNG palettes) in `O(1)` page RAM (`12 MP` page cap), and export separate batches (`<base>_converted_batch.zip`) or enable **Merge files into one PDF**.
 
 ---
 
@@ -155,8 +155,9 @@ Commands:
 - `--model TEXT`: Ollama translation model tag (default `translategemma:4b`).
 - `--ocr-model TEXT`: Ollama vision OCR model tag used with `--use-ai-ocr` (default `glm-ocr`).
 - `--output PATH`: Output directory for generated `<stem>/` folders (default `outputs/` next to the first input file, or inside the input directory).
+- `--name TEXT`, `-n TEXT`: Custom base name for the output folder and HTML report (never overwrites existing paths, incrementing to `_2`, `_3`, ...).
 - `--batch-size INTEGER`: Maximum segments per LLM batch call (default `5`).
-- `--merge`: Combine multiple input files in argument order into a single `<first_stem>_merged/` report.
+- `--merge`: Combine multiple input files in argument order into a single `<base>_merged/` (or `--name`) report with incremental temp cleanup.
 - `--extract-only`: Run rasterization and OCR extraction without translation.
 - `--force-ocr`: Ignore embedded PDF digital text and force OCR across all pages.
 - `--use-ai-ocr`: Route OCR extraction through the Ollama vision model (`--ocr-model`).
@@ -167,6 +168,7 @@ Commands:
 - `--size TEXT`: Target maximum byte budget per file, or for the combined file when `--merge` is set (default `1MB`).
 - `--format [pdf|jpg|png]`: Output file format (default `pdf`).
 - `--merge`: Merge multiple PDFs and images in argument order into one compressed output file.
+- `--name TEXT`, `-n TEXT`: Custom base name for the saved output file or batch `.zip` archive (auto-detects numbered series when omitted and increments `_2`, `_3` rather than overwriting).
 - `--output PATH`: Output directory for converted files and batch `.zip` archives (default `outputs/` beside the first input).
 
 ```bash

@@ -322,6 +322,9 @@
     const mergeCheckbox = document.getElementById('merge-files-checkbox');
     const mergeTitle = document.getElementById('merge-files-title');
     const mergeSubtitle = document.getElementById('merge-files-subtitle');
+    const outputNameRow = document.getElementById('output-name-row');
+    const outputNameInput = document.getElementById('output-name-input');
+    const outputNameExt = document.getElementById('output-name-ext');
 
     const errorPanel = document.getElementById('error-panel');
     const errorMessage = document.getElementById('error-message');
@@ -593,6 +596,7 @@
         selectedFiles = [];
         fileInput.value = '';
         if (mergeCheckbox) mergeCheckbox.checked = false;
+        if (outputNameInput) outputNameInput.value = '';
         renderFileState();
     }
 
@@ -1071,6 +1075,78 @@
         }
     }
 
+    // --- Output Name: smart default stem (mirrors backend suggest_output_stem) ---
+    const SERIES_STEM_RE = /^(.{3,}?)[._\- ]+\d+$/;
+
+    function sanitizeStem(stem) {
+        return String(stem || '')
+            .replace(/[^A-Za-z0-9._-]/g, '_')
+            .replace(/^[._]+|[._]+$/g, '') || 'document';
+    }
+
+    function rawStem(file) {
+        const name = String((file && file.name) || '');
+        const dot = name.lastIndexOf('.');
+        return dot > 0 ? name.slice(0, dot) : name;
+    }
+
+    function sharedSeriesBase(files) {
+        let base = null;
+        for (const file of files) {
+            const match = SERIES_STEM_RE.exec(rawStem(file));
+            if (!match) return null;
+            const candidate = sanitizeStem(match[1]);
+            if (base === null) {
+                base = candidate;
+            } else if (candidate.toLowerCase() !== base.toLowerCase()) {
+                return null;
+            }
+        }
+        return base;
+    }
+
+    function suggestDefaultStem() {
+        const count = selectedFiles.length;
+        if (!count) return { stem: 'document', ext: '' };
+        const isConverter = currentMode === 'converter';
+        const formatExt = formatSel && formatSel.value ? `.${formatSel.value}` : '.pdf';
+        if (count === 1) {
+            const stem = sanitizeStem(rawStem(selectedFiles[0]));
+            return isConverter
+                ? { stem: `${stem}_compressed`, ext: formatExt }
+                : { stem, ext: '.html' };
+        }
+        const base = sharedSeriesBase(selectedFiles) || sanitizeStem(rawStem(selectedFiles[0]));
+        const merge = isMergeActive();
+        if (isConverter) {
+            return merge
+                ? { stem: `${base}_merged`, ext: '.pdf' }
+                : { stem: `${base}_converted_batch`, ext: '.zip' };
+        }
+        return merge
+            ? { stem: `${base}_merged`, ext: '.html' }
+            : { stem: `${base}_batch`, ext: '/index.html' };
+    }
+
+    function syncOutputNameRow() {
+        if (!outputNameRow) return;
+        const show = selectedFiles.length >= 1;
+        outputNameRow.style.display = show ? 'block' : 'none';
+        if (!show) return;
+        const suggestion = suggestDefaultStem();
+        if (outputNameInput) outputNameInput.placeholder = suggestion.stem;
+        if (outputNameExt) outputNameExt.textContent = suggestion.ext;
+    }
+
+    function getCustomOutputName() {
+        if (!outputNameInput) return '';
+        return outputNameInput.value
+            .trim()
+            .replace(/\/index\.html$/i, '')
+            .replace(/\.(pdf|zip|jpe?g|png|html)$/i, '')
+            .trim();
+    }
+
     function syncMergeRow() {
         if (!mergeRow) return;
         mergeRow.style.display = selectedFiles.length >= 2 ? 'block' : 'none';
@@ -1223,6 +1299,7 @@
         }
 
         syncMergeRow();
+        syncOutputNameRow();
         startBtn.textContent = getBtnLabel();
         updateStartBtn();
     }
@@ -1287,9 +1364,14 @@
     if (mergeCheckbox) {
         mergeCheckbox.addEventListener('change', () => {
             applyMergeFormatLock();
+            syncOutputNameRow();
             startBtn.textContent = getBtnLabel();
             updateStartBtn();
         });
+    }
+
+    if (formatSel) {
+        formatSel.addEventListener('change', syncOutputNameRow);
     }
 
     // --- Folder Picker with Default Output Fallback ---
@@ -1365,6 +1447,7 @@
         const files = selectedFiles.slice();
         const total = files.length;
         const merge = isMergeActive() || Boolean(mergeCheckbox && mergeCheckbox.checked);
+        const customName = getCustomOutputName();
 
         hideError();
         jobId = null;
@@ -1425,6 +1508,7 @@
                     vision_model: useAiOcr ? visionModelSel.value.trim() : 'glm-ocr:latest',
                     source_lang: sourceLangSel.value,
                     merge,
+                    output_name: customName || null,
                 };
                 url = '/process/batch';
             } else {
@@ -1434,6 +1518,7 @@
                     output_format: merge ? 'pdf' : formatSel.value,
                     output_path: outputPath || null,
                     merge,
+                    output_name: customName || null,
                 };
                 url = '/convert/batch';
             }
@@ -1479,6 +1564,7 @@
         }
 
         const singleFile = selectedFiles[0];
+        const customName = getCustomOutputName();
         jobId = null;
         lastRun = { count: 1, merged: false };
         hideError();
@@ -1529,6 +1615,7 @@
                     source_lang: sourceLang,
                 });
                 if (outputPath) params.append('output_path', outputPath);
+                if (customName) params.append('output_name', customName);
                 url = `/process?${params}`;
             } else {
                 const size = `${sizeInput.value}${sizeUnitSel.value}`;
@@ -1540,6 +1627,7 @@
                     output_format: format,
                 });
                 if (outputPath) params.append('output_path', outputPath);
+                if (customName) params.append('output_name', customName);
                 url = `/convert?${params}`;
             }
 
@@ -1631,19 +1719,21 @@
         const stats = (data && data.stats) || {};
         const count = Number(stats.file_count) || lastRun.count || 1;
         const merged = typeof stats.merged === 'boolean' ? stats.merged : Boolean(lastRun.merged);
+        const savedAs = stats.saved_as ? ` Saved as ${String(stats.saved_as)}.` : '';
 
         if (currentMode === 'translator') {
             if (count >= 2 && merged) {
                 resultLink.textContent = 'View Merged Report';
                 resultDesc.textContent =
-                    `Merged ${count} files in order into one continuous report with spatial layout preserved.`;
+                    `Merged ${count} files in order into one continuous report with spatial layout preserved.${savedAs}`;
             } else if (count >= 2) {
                 resultLink.textContent = `View Batch Report (${count} files)`;
                 resultDesc.textContent =
-                    `Translated ${count} files separately. The batch report links to each document.`;
+                    `Translated ${count} files separately. The batch report links to each document.${savedAs}`;
             } else {
                 resultLink.textContent = 'View Report In Browser';
-                resultDesc.textContent = 'Your document has been translated with spatial layout preserved.';
+                resultDesc.textContent =
+                    `Your document has been translated with spatial layout preserved.${savedAs}`;
             }
         } else {
             let desc;
@@ -1661,7 +1751,7 @@
                 const reduction = stats.reduction ? ` (${stats.reduction} reduction)` : '';
                 desc += ` ${stats.original} \u2192 ${stats.compressed}${reduction}.`;
             }
-            resultDesc.textContent = desc;
+            resultDesc.textContent = desc + savedAs;
         }
         resultLink.href = data.result_url || '#';
     }

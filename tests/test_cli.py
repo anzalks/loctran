@@ -475,3 +475,148 @@ class TestCliEntry:
         bad_doc.write_bytes(b"PK")
         assert _run_convert([], "1MB", "pdf") == 1
         assert _run_convert(str(bad_doc), "1MB", "pdf") == 1
+
+    def test_cli_name_option_series_defaults_and_non_overwriting(self, tmp_path):
+        from PIL import Image as PILImage
+
+        from loctran.cli import (
+            _clean_custom_output_stem,
+            _suggest_output_stem,
+            cli_entry,
+        )
+
+        assert _suggest_output_stem(["invoice_01.pdf", "invoice_02.pdf"]) == "invoice"
+        assert _suggest_output_stem(["alpha.pdf", "bravo.pdf"]) == "alpha"
+        assert _clean_custom_output_stem("Report.pdf") == "Report"
+        assert _clean_custom_output_stem("Batch/index.html") == "Batch"
+
+        s1 = tmp_path / "scan_01.jpg"
+        s2 = tmp_path / "scan_02.jpg"
+        PILImage.new("RGB", (80, 100), (130, 160, 190)).save(str(s1), "JPEG")
+        PILImage.new("RGB", (80, 100), (150, 130, 180)).save(str(s2), "JPEG")
+        out_conv = tmp_path / "named_conv"
+
+        runner = CliRunner()
+
+        # 1. convert single with -n + _2 collision increment
+        for expected in ("Handout.pdf", "Handout_2.pdf"):
+            r_sc = runner.invoke(
+                cli_entry,
+                ["convert", str(s1), "--output", str(out_conv), "-n", "Handout.pdf"],
+            )
+            assert r_sc.exit_code == 0
+            assert (out_conv / expected).is_file()
+
+        # 2. convert multi-file separate: numbered series default & --name custom zip + _2
+        r_ser = runner.invoke(
+            cli_entry, ["convert", str(s1), str(s2), "--output", str(out_conv)]
+        )
+        assert r_ser.exit_code == 0
+        assert (out_conv / "scan_converted_batch.zip").is_file()
+
+        for expected_zip in ("ScansArchive.zip", "ScansArchive_2.zip"):
+            r_cz = runner.invoke(
+                cli_entry,
+                [
+                    "convert",
+                    str(s1),
+                    str(s2),
+                    "--output",
+                    str(out_conv),
+                    "--name",
+                    "ScansArchive.zip",
+                ],
+            )
+            assert r_cz.exit_code == 0
+            assert (out_conv / expected_zip).is_file()
+
+        # 3. convert --merge with -n + _2 collision increment
+        for expected_m in ("CombinedScans.pdf", "CombinedScans_2.pdf"):
+            r_cm = runner.invoke(
+                cli_entry,
+                [
+                    "convert",
+                    str(s1),
+                    str(s2),
+                    "--merge",
+                    "--output",
+                    str(out_conv),
+                    "-n",
+                    "CombinedScans.pdf",
+                ],
+            )
+            assert r_cm.exit_code == 0
+            assert (out_conv / expected_m).is_file()
+
+        # 4. translate --name across single, separate batch, and --merge
+        t1 = tmp_path / "chap_01.txt"
+        t2 = tmp_path / "chap_02.txt"
+        t1.write_text("Chapter one.", encoding="utf-8")
+        t2.write_text("Chapter two.", encoding="utf-8")
+        out_tr = tmp_path / "named_tr"
+
+        with patch("loctran.cli.process_folder"):
+            r_ts = runner.invoke(
+                cli_entry,
+                [
+                    "translate",
+                    str(t1),
+                    "--extract-only",
+                    "--output",
+                    str(out_tr),
+                    "-n",
+                    "SingleBrief.html",
+                ],
+            )
+            assert r_ts.exit_code == 0
+            assert (out_tr / "SingleBrief" / "input_data.json").is_file()
+
+            for expected_b in ("BookBatch", "BookBatch_2"):
+                r_tb = runner.invoke(
+                    cli_entry,
+                    [
+                        "translate",
+                        str(t1),
+                        str(t2),
+                        "--extract-only",
+                        "--output",
+                        str(out_tr),
+                        "--name",
+                        "BookBatch",
+                    ],
+                )
+                assert r_tb.exit_code == 0
+                assert (out_tr / expected_b / "chap_01" / "input_data.json").is_file()
+
+            r_tm_ser = runner.invoke(
+                cli_entry,
+                [
+                    "translate",
+                    str(t1),
+                    str(t2),
+                    "--merge",
+                    "--extract-only",
+                    "--output",
+                    str(out_tr),
+                ],
+            )
+            assert r_tm_ser.exit_code == 0
+            assert (out_tr / "chap_merged" / "input_data.json").is_file()
+
+            for expected_m_tr in ("FullBook", "FullBook_2"):
+                r_tm_c = runner.invoke(
+                    cli_entry,
+                    [
+                        "translate",
+                        str(t1),
+                        str(t2),
+                        "--merge",
+                        "--extract-only",
+                        "--output",
+                        str(out_tr),
+                        "-n",
+                        "FullBook.html",
+                    ],
+                )
+                assert r_tm_c.exit_code == 0
+                assert (out_tr / expected_m_tr / "input_data.json").is_file()

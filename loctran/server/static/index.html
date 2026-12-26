@@ -714,6 +714,24 @@
                         </div>
                     </div>
 
+                    <!-- Output Name (smart default placeholder, optional custom name) -->
+                    <div id="output-name-row" class="macos-group output-name-group" style="display: none;">
+                        <div class="macos-row">
+                            <div class="macos-row-label">
+                                <label for="output-name-input">Output Name</label>
+                                <span id="output-name-hint" class="macos-row-hint">Optional &middot; existing files are
+                                    never overwritten</span>
+                            </div>
+                            <div class="macos-row-control control-group">
+                                <div class="output-name-input-wrap">
+                                    <input type="text" id="output-name-input" maxlength="120" autocomplete="off"
+                                        spellcheck="false" placeholder="document" aria-describedby="output-name-hint">
+                                    <span id="output-name-ext" class="output-name-ext" aria-hidden="true">.pdf</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     <button type="button" id="start-btn" class="btn-primary" disabled>Start Translation</button>
                 </div>
 

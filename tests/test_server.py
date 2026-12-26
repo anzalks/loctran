@@ -2371,7 +2371,11 @@ class TestBatchProcessAndConvertEndpoints:
         assert r_s.status_code == 200
         jid_s = r_s.json()["job_id"]
         assert srv.jobs[jid_s]["status"] == "completed"
-        assert srv.jobs[jid_s]["stats"] == {"file_count": 1, "merged": False}
+        assert srv.jobs[jid_s]["stats"] == {
+            "file_count": 1,
+            "merged": False,
+            "saved_as": "solo",
+        }
         assert not u_single.exists()
         assert client.get(srv.jobs[jid_s]["result_url"]).status_code == 200
 
@@ -2400,7 +2404,11 @@ class TestBatchProcessAndConvertEndpoints:
         assert r_sep.status_code == 200
         jid_sep = r_sep.json()["job_id"]
         assert srv.jobs[jid_sep]["status"] == "completed"
-        assert srv.jobs[jid_sep]["stats"] == {"file_count": 2, "merged": False}
+        assert srv.jobs[jid_sep]["stats"] == {
+            "file_count": 2,
+            "merged": False,
+            "saved_as": "deck_batch",
+        }
         assert srv.jobs[jid_sep]["result_url"] == f"/view/{jid_sep}/index.html"
         assert not u_a1.exists() and not u_a2.exists()
 
@@ -2432,7 +2440,11 @@ class TestBatchProcessAndConvertEndpoints:
         assert r_m.status_code == 200
         jid_m = r_m.json()["job_id"]
         assert srv.jobs[jid_m]["status"] == "completed"
-        assert srv.jobs[jid_m]["stats"] == {"file_count": 2, "merged": True}
+        assert srv.jobs[jid_m]["stats"] == {
+            "file_count": 2,
+            "merged": True,
+            "saved_as": "chapter1_merged",
+        }
         assert not u_m1.exists() and not u_m2.exists()
         merged_slides = json.loads(
             (Path(srv.jobs[jid_m]["result_path"]) / "input_data.json").read_text(
@@ -2643,18 +2655,240 @@ class TestBatchProcessAndConvertEndpoints:
             "merge-files-checkbox",
             "merge-files-title",
             "merge-files-subtitle",
+            "output-name-row",
+            "output-name-input",
+            "output-name-ext",
+            "output-name-hint",
         ):
             assert req_id in qp.ids, f"Missing UI element #{req_id} in index.html"
 
-        # Merge checkbox is unchecked by default in markup
+        # Merge checkbox is unchecked by default in markup; output-name maxlength=120
         assert "checked" not in qp.ids["merge-files-checkbox"]
+        assert qp.ids["output-name-input"].get("maxlength") == "120"
 
-        # App JS wires batch endpoints and separate-default vs merge labels cleanly
+        # App JS wires batch endpoints, Output Name helpers, saved_as, and labels cleanly
         for expected_token in (
             "/process/batch",
             "/convert/batch",
             "Files Separately",
             "Merge & Translate",
             "Merge & Compress to PDF",
+            "suggestDefaultStem",
+            "syncOutputNameRow",
+            "output_name",
+            "saved_as",
+            "Saved as ",
         ):
             assert expected_token in app_js_text
+
+    def test_custom_output_name_series_defaults_non_overwriting_and_saved_as(
+        self, client, tmp_path
+    ):
+        from PIL import Image as PILImage
+
+        from loctran.server import server as srv
+
+        # 1. Shared numbered-series stem suggestion & custom name cleaning helpers
+        assert (
+            srv.suggest_output_stem(["invoice_01.pdf", "invoice_02.pdf"]) == "invoice"
+        )
+        assert srv.suggest_output_stem(["scan-1.jpg", "SCAN-2.jpg"]) == "scan"
+        assert (
+            srv.suggest_output_stem(["clean_alpha.txt", "clean_bravo.txt"])
+            == "clean_alpha"
+        )
+        assert srv.suggest_output_stem(["ab_1.pdf", "ab_2.pdf"]) == "ab_1"
+        assert srv.suggest_output_stem([]) == "document"
+
+        assert srv._clean_custom_output_stem("  Board Deck.pdf ") == "Board_Deck"
+        assert srv._clean_custom_output_stem("q4_pack/index.html") == "q4_pack"
+        assert srv._clean_custom_output_stem("bundle.ZIP") == "bundle"
+        assert srv._clean_custom_output_stem("   ") is None
+        assert srv._clean_custom_output_stem(".pdf") is None
+        assert srv._clean_custom_output_stem("..") is None
+
+        out_root = tmp_path / "named_outputs"
+        out_root.mkdir()
+
+        def _stage_jpg(name: str) -> Path:
+            buf = io.BytesIO()
+            PILImage.new("RGB", (80, 100), (120, 150, 180)).save(buf, "JPEG")
+            return self._stage_upload(srv, name, buf.getvalue())
+
+        # 2. Single-file /convert with custom output_name (strips .pdf, no _compressed, _2 increment)
+        for expected_saved in ("ClientPacket.pdf", "ClientPacket_2.pdf"):
+            up = _stage_jpg("raw.jpg")
+            rc = client.post(
+                "/convert",
+                params={
+                    "filename": "raw.jpg",
+                    "saved_path": str(up),
+                    "target_size": "500KB",
+                    "output_format": "pdf",
+                    "output_path": str(out_root),
+                    "output_name": "ClientPacket.pdf",
+                },
+            )
+            assert rc.status_code == 200
+            j_c = srv.jobs[rc.json()["job_id"]]
+            assert j_c["status"] == "completed"
+            assert j_c["stats"]["saved_as"] == expected_saved
+            assert (out_root / expected_saved).is_file()
+
+        # 3. Single-file /process with custom output_name + _2 increment
+        def _fake_pfold(doc_dir, lang, model, **_kw):
+            (Path(doc_dir) / f"{Path(doc_dir).name}.html").write_text(
+                "<html>ok</html>", encoding="utf-8"
+            )
+
+        with patch("loctran.server.server.process_folder", side_effect=_fake_pfold):
+            for expected_dir in ("ExecBrief", "ExecBrief_2"):
+                up_t = self._stage_upload(srv, "src.txt", b"Paragraph content.")
+                rp = client.post(
+                    "/process",
+                    params={
+                        "filename": "src.txt",
+                        "saved_path": str(up_t),
+                        "lang": "French",
+                        "model": "translategemma:4b",
+                        "output_path": str(out_root),
+                        "output_name": "ExecBrief.html",
+                    },
+                )
+                assert rp.status_code == 200
+                j_p = srv.jobs[rp.json()["job_id"]]
+                assert j_p["status"] == "completed"
+                assert j_p["stats"]["saved_as"] == expected_dir
+                assert (out_root / expected_dir).is_dir()
+
+        # 4. Batch /convert/batch: numbered series default + custom exact_zip_stem + merge _2
+        s1, s2 = _stage_jpg("invoice_01.jpg"), _stage_jpg("invoice_02.jpg")
+        rb_series = client.post(
+            "/convert/batch",
+            json={
+                "files": [
+                    {"filename": "invoice_01.jpg", "saved_path": str(s1)},
+                    {"filename": "invoice_02.jpg", "saved_path": str(s2)},
+                ],
+                "target_size": "500KB",
+                "output_format": "pdf",
+                "output_path": str(out_root),
+                "merge": False,
+            },
+        )
+        assert rb_series.status_code == 200
+        assert (
+            srv.jobs[rb_series.json()["job_id"]]["stats"]["saved_as"]
+            == "invoice_converted_batch.zip"
+        )
+
+        for expected_zip in ("Q4_Archive.zip", "Q4_Archive_2.zip"):
+            z1, z2 = _stage_jpg("a.jpg"), _stage_jpg("b.jpg")
+            rb_cz = client.post(
+                "/convert/batch",
+                json={
+                    "files": [
+                        {"filename": "a.jpg", "saved_path": str(z1)},
+                        {"filename": "b.jpg", "saved_path": str(z2)},
+                    ],
+                    "target_size": "500KB",
+                    "output_format": "pdf",
+                    "output_path": str(out_root),
+                    "merge": False,
+                    "output_name": "Q4_Archive.zip",
+                },
+            )
+            assert rb_cz.status_code == 200
+            assert srv.jobs[rb_cz.json()["job_id"]]["stats"]["saved_as"] == expected_zip
+            assert (out_root / expected_zip).is_file()
+
+        for expected_mpdf in ("MergedLedger.pdf", "MergedLedger_2.pdf"):
+            m1, m2 = _stage_jpg("invoice_01.jpg"), _stage_jpg("invoice_02.jpg")
+            rb_cm = client.post(
+                "/convert/batch",
+                json={
+                    "files": [
+                        {"filename": "invoice_01.jpg", "saved_path": str(m1)},
+                        {"filename": "invoice_02.jpg", "saved_path": str(m2)},
+                    ],
+                    "target_size": "500KB",
+                    "output_format": "pdf",
+                    "output_path": str(out_root),
+                    "merge": True,
+                    "output_name": "MergedLedger.pdf",
+                },
+            )
+            assert rb_cm.status_code == 200
+            assert (
+                srv.jobs[rb_cm.json()["job_id"]]["stats"]["saved_as"] == expected_mpdf
+            )
+            assert (out_root / expected_mpdf).is_file()
+
+        # 5. Batch /process/batch: numbered series default + custom separate & merge _2
+        with patch("loctran.server.server.process_folder", side_effect=_fake_pfold):
+            t1 = self._stage_upload(srv, "l1.txt", b"Lesson one.")
+            t2 = self._stage_upload(srv, "l2.txt", b"Lesson two.")
+            rt_ser = client.post(
+                "/process/batch",
+                json={
+                    "files": [
+                        {"filename": "lesson_01.txt", "saved_path": str(t1)},
+                        {"filename": "lesson_02.txt", "saved_path": str(t2)},
+                    ],
+                    "lang": "French",
+                    "model": "translategemma:4b",
+                    "output_path": str(out_root),
+                    "merge": False,
+                },
+            )
+            assert rt_ser.status_code == 200
+            assert (
+                srv.jobs[rt_ser.json()["job_id"]]["stats"]["saved_as"] == "lesson_batch"
+            )
+
+            for expected_bdir in ("CoursePack", "CoursePack_2"):
+                b1 = self._stage_upload(srv, "c1.txt", b"Part one.")
+                b2 = self._stage_upload(srv, "c2.txt", b"Part two.")
+                rt_cb = client.post(
+                    "/process/batch",
+                    json={
+                        "files": [
+                            {"filename": "c1.txt", "saved_path": str(b1)},
+                            {"filename": "c2.txt", "saved_path": str(b2)},
+                        ],
+                        "lang": "French",
+                        "model": "translategemma:4b",
+                        "output_path": str(out_root),
+                        "merge": False,
+                        "output_name": "CoursePack/index.html",
+                    },
+                )
+                assert rt_cb.status_code == 200
+                assert (
+                    srv.jobs[rt_cb.json()["job_id"]]["stats"]["saved_as"]
+                    == expected_bdir
+                )
+                assert (out_root / expected_bdir / "index.html").is_file()
+
+            for expected_mdir in ("FullCourse", "FullCourse_2"):
+                u1 = self._stage_upload(srv, "u1.txt", b"Unit one.")
+                u2 = self._stage_upload(srv, "u2.txt", b"Unit two.")
+                rt_cm = client.post(
+                    "/process/batch",
+                    json={
+                        "files": [
+                            {"filename": "u1.txt", "saved_path": str(u1)},
+                            {"filename": "u2.txt", "saved_path": str(u2)},
+                        ],
+                        "lang": "French",
+                        "model": "translategemma:4b",
+                        "output_path": str(out_root),
+                        "merge": True,
+                        "output_name": "FullCourse.html",
+                    },
+                )
+                assert rt_cm.status_code == 200
+                assert (
+                    srv.jobs[rt_cm.json()["job_id"]]["stats"]["saved_as"]
+                    == expected_mdir
+                )

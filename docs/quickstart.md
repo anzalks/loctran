@@ -15,15 +15,16 @@ loctran
 3. When 2 or more files are queued, leave **Merge files into one document** off (the default) to translate each file separately into a navigable batch `index.html` report, or switch **Merge files into one document** on to combine all queued files in order into one continuous report.
 4. Choose **Source Language** (`Auto-detect` or an explicit ISO language pack such as `French`) and **Target Language** (for example, `English`).
 5. Leave **Use Vision Model for OCR** off for digital PDFs and clean scans, or switch **Use Vision Model for OCR** on to route curved seals, dense tables, and low-contrast scans through `glm-ocr`.
-6. Click the primary start button to follow the 4-stage progress strip, then click **View Report In Browser**, **View Batch Report**, or **View Merged Report** (or **Show in Finder** / your system file manager) when processing completes.
+6. Optionally edit **Output Name** to set a custom folder name (numbered series such as `invoice_01.pdf` + `invoice_02.pdf` automatically default to `invoice_batch` or `invoice_merged`).
+7. Click the primary start button to follow the 4-stage progress strip, then click **View Report In Browser**, **View Batch Report**, or **View Merged Report** (or **Show in Finder** / your system file manager) when processing completes.
 
 ## Compress or Convert Files in the Web UI
 
 1. Select **Converter** on the landing screen (or switch to **Converter** in the top toolbar).
 2. Upload 1 to 50 `.pdf`, `.jpg`, `.jpeg`, or `.png` files up to 50 MB each and reorder queued items if needed.
 3. When 2 or more files are queued, leave **Merge files into one PDF** off (the default) to convert each file separately under its own byte budget, or switch **Merge files into one PDF** on to combine all queued PDFs and images in order into a single byte-budget-compressed PDF.
-4. Enter a target byte budget (`KB` or `MB`, enforced for PDFs, images, and image-to-PDF conversions) and pick the output format (`PDF`, `JPG`, or `PNG`).
-5. Click the primary start button to download the converted file, `<first_stem>_converted_batch.zip` (for separate multi-file batches), `<first_stem>_merged.pdf` (when merged), or `<stem>_compressed_pages.zip` (when exporting a multi-page PDF to images).
+4. Enter a target byte budget (`KB` or `MB`), pick the output format (`PDF`, `JPG`, or `PNG`), and optionally enter a custom **Output Name** (Loctran binary-searches up to `216 DPI` / `Q=95`, preserves compact vector text pages losslessly, normalizes photos to `<= 842 pt` page width, and streams one page at a time in `O(1)` page RAM).
+5. Click the primary start button to download the converted file, `<base>_converted_batch.zip` (for separate multi-file batches), `<base>_merged.pdf` (when merged), or `<stem>_compressed_pages.zip` (when exporting a multi-page PDF to images).
 
 ## Translate from the CLI
 
@@ -33,8 +34,8 @@ Pass one or more files or directories to `loctran translate` for headless execut
 # Translate a single French PDF into English
 loctran translate article.pdf --lang English --source-lang fr
 
-# Translate multiple files into one continuous merged HTML report
-loctran translate cover.png body.pdf appendix.txt --lang English --merge
+# Translate multiple files into one merged HTML report with a custom output name
+loctran translate cover.png body.pdf appendix.txt --lang English --merge --name full_dossier
 
 # Batch-translate all supported files in a directory separately
 loctran translate ./scans --lang German --source-lang en --output ./scans_de
@@ -57,8 +58,8 @@ loctran convert scan.png --size 1MB --format pdf
 # Convert multiple files separately (writes unpacked outputs + batch .zip)
 loctran convert page1.jpg page2.jpg report.pdf --size 800KB --format pdf --output ./converted
 
-# Merge multiple PDFs and images in order into one compressed PDF under 2 MB
-loctran convert slide1.png slide2.png annex.pdf --merge --size 2MB --output ./merged
+# Merge multiple PDFs and images in order into one named PDF compressed under 2 MB
+loctran convert slide1.png slide2.png annex.pdf --merge --size 2MB --name briefing_pack --output ./merged
 ```
 
 ## Where Outputs Are Saved
@@ -66,10 +67,10 @@ loctran convert slide1.png slide2.png annex.pdf --merge --size 2MB --output ./me
 | Workflow | Default Destination | Generated Artifacts |
 | --- | --- | --- |
 | Web UI **Translator** (1 file) | `~/Documents/Loctran_Translations/<stem>/` | `<stem>.html` overlay report, `input_data.json`, and `images/slide_*` |
-| Web UI **Translator** (2+ files, separate) | `~/Documents/Loctran_Translations/<first_stem>_batch/` | Batch `index.html` linking to each file's `<stem>/<stem>.html` report |
-| Web UI **Translator** (2+ files, merged) | `~/Documents/Loctran_Translations/<first_stem>_merged/` | Unified `<first_stem>_merged.html`, `input_data.json`, and `images/slide_1..K` |
-| Web UI **Converter** | `~/Documents/Loctran_Conversions/` | `<stem>_compressed.<ext>`, `<first_stem>_converted_batch.zip` (2+ separate), `<first_stem>_merged.pdf` (merged), or `<stem>_compressed_pages.zip` |
-| CLI `loctran translate` | `./outputs/<stem>/` (or `<first_stem>_merged/` with `--merge`) | `<stem>.html` (unless `--extract-only`), `input_data.json`, and `images/slide_*` |
-| CLI `loctran convert` | `./outputs/` beside the first input (or `--output <dir>/`) | `<stem>_compressed.<ext>`, `<first_stem>_converted_batch.zip` (2+ separate), or `<first_stem>_merged.<ext>` (`--merge`) |
+| Web UI **Translator** (2+ files, separate) | `~/Documents/Loctran_Translations/<base>_batch/` | Batch `index.html` linking to each file's `<stem>/<stem>.html` report |
+| Web UI **Translator** (2+ files, merged) | `~/Documents/Loctran_Translations/<base>_merged/` | Unified `<base>_merged.html`, `input_data.json`, and `images/slide_1..K` |
+| Web UI **Converter** | `~/Documents/Loctran_Conversions/` | `<stem>_compressed.<ext>` (or `<custom>.<ext>`), `<base>_converted_batch.zip` (2+ separate), `<base>_merged.pdf` (merged), or `<stem>_compressed_pages.zip` |
+| CLI `loctran translate` | `./outputs/<stem>/` (or `<base>_merged/` with `--merge`, or `--name <custom>`) | `<name>.html` (unless `--extract-only`), `input_data.json`, and `images/slide_*` |
+| CLI `loctran convert` | `./outputs/` beside the first input (or `--output <dir>/`) | `<stem>_compressed.<ext>`, `<base>_converted_batch.zip` (2+ separate), `<base>_merged.<ext>` (`--merge`), or `<custom>.<ext>` / `<custom>.zip` (`--name`) |
 
-If a target `<stem>/` folder already exists and is non-empty, Loctran appends a Unix timestamp (`<stem>_<timestamp>/`) rather than overwriting prior results. See the [Web UI Guide](web-ui.md) and [CLI Reference](cli.md) for full option details.
+In multi-file jobs, `<base>` automatically collapses numbered series (for example `invoice_01.pdf` + `invoice_02.pdf` -> `invoice`) and falls back to `<first_stem>` otherwise. Existing files, folders, and `.zip` archives on disk are never overwritten: collisions increment sequentially to `_2`, `_3`, and so on. See the [Web UI Guide](web-ui.md) and [CLI Reference](cli.md) for full option details.

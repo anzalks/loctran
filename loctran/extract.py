@@ -11,7 +11,6 @@ import os
 import re
 import shutil
 import tempfile
-import time
 import traceback
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -911,18 +910,22 @@ def _probe_pdf_digital_pages(
         return None, {}
 
 
+MAX_EXTRACT_PAGE_PIXELS = 16_000_000
+
+
 def rasterize_pdf(
     pdf_path: "str | Path",
     output_dir: Path,
     scale: int = 4,
     scales: "list[int] | None" = None,
 ) -> "list[str]":
-    """Rasterize a PDF to JPEG images (one per page).
+    """Rasterize a PDF to JPEG images (one per page) with O(1) page memory.
 
     F1.1: defaults to scale=4 (~288 DPI) for OCR accuracy, while accepting
     per-page ``scales`` (e.g. scale=2 / 144 DPI for dense digital pages).
     F1.17: detects encrypted / zero-page / large PDFs early.
     """
+    pdf: Any = None
     try:
         pdfium = _get_pdfium()
         try:
@@ -950,27 +953,83 @@ def rasterize_pdf(
             page_scale = (
                 scales[i] if (scales is not None and i < len(scales)) else scale
             )
-            bitmap = page.render(scale=page_scale)
-            pil_image = bitmap.to_pil()
-            if hasattr(bitmap, "close"):
-                try:
-                    bitmap.close()
-                except Exception:
-                    pass
-            # JPEG for display / HTML overlay; OCR uses the PIL bitmap directly
-            image_path = output_dir / f"slide_{i + 1}.jpg"
-            pil_image.save(image_path, format="JPEG", quality=90)
-            if hasattr(pil_image, "close"):
-                try:
-                    pil_image.close()
-                except Exception:
-                    pass
-            image_paths.append(str(image_path))
+            effective_scale: int | float = page_scale
+            try:
+                pw, ph = page.get_size()
+                if (
+                    isinstance(pw, (int, float))
+                    and isinstance(ph, (int, float))
+                    and pw > 0
+                    and ph > 0
+                ):
+                    est_pixels = (pw * page_scale) * (ph * page_scale)
+                    if est_pixels > MAX_EXTRACT_PAGE_PIXELS:
+                        max_s = math.sqrt(MAX_EXTRACT_PAGE_PIXELS / (pw * ph))
+                        effective_scale = max(0.25, round(max_s, 4))
+            except Exception:
+                pass
+
+            bitmap: Any = None
+            pil_image: Any = None
+            try:
+                bitmap = page.render(scale=effective_scale)
+                pil_image = bitmap.to_pil()
+            finally:
+                if bitmap is not None and hasattr(bitmap, "close"):
+                    try:
+                        bitmap.close()
+                    except Exception:
+                        pass
+
+            try:
+                if pil_image is not None and hasattr(pil_image, "size"):
+                    try:
+                        iw, ih = pil_image.size
+                        if (
+                            isinstance(iw, int)
+                            and isinstance(ih, int)
+                            and iw * ih > MAX_EXTRACT_PAGE_PIXELS
+                        ):
+                            pil_mod = _get_pillow_image()
+                            ratio = math.sqrt(MAX_EXTRACT_PAGE_PIXELS / (iw * ih))
+                            nw = max(1, int(iw * ratio))
+                            nh = max(1, int(ih * ratio))
+                            lanczos = getattr(
+                                getattr(pil_mod, "Resampling", pil_mod), "LANCZOS", 1
+                            )
+                            resized = pil_image.resize((nw, nh), lanczos)
+                            if hasattr(pil_image, "close"):
+                                pil_image.close()
+                            pil_image = resized
+                    except Exception:
+                        pass
+                # JPEG for display / HTML overlay; save at high quality
+                image_path = output_dir / f"slide_{i + 1}.jpg"
+                pil_image.save(image_path, format="JPEG", quality=92, optimize=True)
+                image_paths.append(str(image_path))
+            finally:
+                if pil_image is not None and hasattr(pil_image, "close"):
+                    try:
+                        pil_image.close()
+                    except Exception:
+                        pass
+                close_page = getattr(page, "close", None)
+                if callable(close_page):
+                    try:
+                        close_page()
+                    except Exception:
+                        pass
         return image_paths
     except ExtractionError:
         raise
     except Exception as e:
         raise ExtractionError(f"Failed to rasterize PDF: {e}") from e
+    finally:
+        if pdf is not None and hasattr(pdf, "close"):
+            try:
+                pdf.close()
+            except Exception:
+                pass
 
 
 def _clean_ocr_response(text: str) -> str:
@@ -2919,6 +2978,86 @@ def _process_text_file(
     return doc_dir
 
 
+def _resolve_non_colliding_doc_dir(
+    output_dir: Path, raw_stem: str, fallback: str = "document"
+) -> Path:
+    """Resolve ``output_dir / <safe_stem>`` with sequential ``_2``, ``_3`` suffixes."""
+    base_stem = _safe_stem(raw_stem) or fallback
+    doc_dir = output_dir / base_stem
+    k = 2
+    while doc_dir.exists() and (not doc_dir.is_dir() or any(doc_dir.iterdir())):
+        doc_dir = output_dir / f"{base_stem}_{k}"
+        k += 1
+    return doc_dir
+
+
+def _prepare_single_slide_image(src_path: Path, target_path: Path) -> None:
+    """Copy a single-image input, normalizing EXIF orientation and pixel ceiling."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        shutil.copy(src_path, target_path)
+        return
+
+    needs_transform = False
+    try:
+        with Image.open(src_path) as probe_img:
+            w, h = probe_img.size
+            exif = probe_img.getexif()
+            orientation = exif.get(0x0112) if exif else None
+            needs_transform = (
+                orientation not in (None, 1) or (w * h) > MAX_EXTRACT_PAGE_PIXELS
+            )
+    except Exception:
+        shutil.copy(src_path, target_path)
+        return
+
+    if not needs_transform:
+        shutil.copy(src_path, target_path)
+        return
+
+    img: Any = None
+    transposed: Any = None
+    final_img: Any = None
+    try:
+        img = Image.open(src_path)
+        transposed = ImageOps.exif_transpose(img)
+        if transposed is not img:
+            img.close()
+            img = None
+        work = transposed
+        tw, th = work.size
+        if tw * th > MAX_EXTRACT_PAGE_PIXELS:
+            ratio = math.sqrt(MAX_EXTRACT_PAGE_PIXELS / (tw * th))
+            nw = max(1, int(tw * ratio))
+            nh = max(1, int(th * ratio))
+            lanczos = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
+            resized = work.resize((nw, nh), lanczos)
+            work.close()
+            transposed = None
+            final_img = resized
+        else:
+            final_img = work
+            transposed = None
+
+        ext = target_path.suffix.lower()
+        if ext in (".jpg", ".jpeg"):
+            if final_img.mode not in ("RGB", "L"):
+                rgb = final_img.convert("RGB")
+                final_img.close()
+                final_img = rgb
+            final_img.save(target_path, format="JPEG", quality=92, optimize=True)
+        else:
+            final_img.save(target_path, format="PNG", optimize=True)
+    finally:
+        for handle in (final_img, transposed, img):
+            if handle is not None and hasattr(handle, "close"):
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+
+
 def process_file(
     pdf_path: Path,
     output_dir: Path,
@@ -2958,13 +3097,8 @@ def process_file(
     else:
         file_stem = pdf_path.stem
 
-    # F1.18: sanitize stem and handle directory collisions
-    safe_stem = _safe_stem(file_stem)
-    doc_dir = output_dir / safe_stem
-    if doc_dir.exists() and any(doc_dir.iterdir()):
-        ts = int(time.time())
-        safe_stem = f"{safe_stem}_{ts}"
-        doc_dir = output_dir / safe_stem
+    # F1.18: sanitize stem and handle directory collisions (_2, _3, ...)
+    doc_dir = _resolve_non_colliding_doc_dir(output_dir, file_stem, fallback="document")
 
     if progress_callback:
         progress_callback(f"Starting extraction for {pdf_path.name}...", 0)
@@ -2999,7 +3133,7 @@ def process_file(
             logger.info(msg)
 
         target_path = img_dir / f"slide_1{pdf_path.suffix.lower()}"
-        shutil.copy(pdf_path, target_path)
+        _prepare_single_slide_image(pdf_path, target_path)
         image_paths = [str(target_path)]
 
     else:
@@ -3163,9 +3297,13 @@ def process_files_merged(
 
     out_base = Path(output_base_dir)
     stage_root = Path(tempfile.mkdtemp(prefix="loctran_merge_"))
+    stage_root_resolved = stage_root.resolve()
+    stage_images = stage_root / "merged_images"
+    stage_images.mkdir(parents=True, exist_ok=True)
     try:
         total_files = len(paths)
-        staged_entries: list[tuple[str, dict[str, Any]]] = []
+        merged_data: list[dict[str, Any]] = []
+        next_page_num = 1
 
         for idx, fp in enumerate(paths):
             src_label = display_names[idx]
@@ -3191,48 +3329,74 @@ def process_files_merged(
                         min(99, scaled),
                     )
 
-            part_base = stage_root / f"part_{idx:03d}"
+            part_base = stage_root / "part_current"
             part_base.mkdir(parents=True, exist_ok=True)
-            sub_doc = process_file(
-                fp,
-                part_base,
-                progress_callback=_sub_progress if progress_callback else None,
-                folder_name=f"doc_{idx:03d}",
-                use_ai_ocr=use_ai_ocr,
-                force_ocr=force_ocr,
-                vision_model=vision_model,
-                source_lang=source_lang,
-                cancel_check=cancel_check,
-            )
-
-            if cancel_check and cancel_check():
-                logger.info(
-                    "Merged extraction cancelled during file %d/%d",
-                    idx + 1,
-                    total_files,
+            try:
+                sub_doc = process_file(
+                    fp,
+                    part_base,
+                    progress_callback=_sub_progress if progress_callback else None,
+                    folder_name=f"doc_{idx:03d}",
+                    use_ai_ocr=use_ai_ocr,
+                    force_ocr=force_ocr,
+                    vision_model=vision_model,
+                    source_lang=source_lang,
+                    cancel_check=cancel_check,
                 )
-                return None
 
-            if sub_doc is None:
-                logger.warning("Extraction produced no output for %s", fp)
-                continue
+                if cancel_check and cancel_check():
+                    logger.info(
+                        "Merged extraction cancelled during file %d/%d",
+                        idx + 1,
+                        total_files,
+                    )
+                    return None
 
-            sub_json = Path(sub_doc) / "input_data.json"
-            if not sub_json.is_file():
-                logger.warning("Missing input_data.json for %s", fp)
-                continue
+                if sub_doc is None:
+                    logger.warning("Extraction produced no output for %s", fp)
+                    continue
 
-            with open(sub_json, encoding="utf-8") as jf:
-                slides = json.load(jf)
-            if isinstance(slides, list):
-                for slide in slides:
-                    if isinstance(slide, dict):
-                        staged_entries.append((src_label, dict(slide)))
+                sub_json = Path(sub_doc) / "input_data.json"
+                if not sub_json.is_file():
+                    logger.warning("Missing input_data.json for %s", fp)
+                    continue
+
+                with open(sub_json, encoding="utf-8") as jf:
+                    slides = json.load(jf)
+                if isinstance(slides, list):
+                    for raw_slide in slides:
+                        if not isinstance(raw_slide, dict):
+                            continue
+                        slide = dict(raw_slide)
+                        old_img = slide.get("image_path")
+                        if isinstance(old_img, str) and old_img:
+                            old_img_path = Path(old_img)
+                            ext = old_img_path.suffix.lower() or ".jpg"
+                            staged_name = f"slide_{next_page_num}{ext}"
+                            staged_img = stage_images / staged_name
+                            if old_img_path.is_file():
+                                if old_img_path.resolve().is_relative_to(
+                                    stage_root_resolved
+                                ):
+                                    shutil.move(str(old_img_path), str(staged_img))
+                                else:
+                                    shutil.copy2(old_img_path, staged_img)
+                            slide["_staged_img_name"] = staged_name
+                        else:
+                            slide["_staged_img_name"] = None
+
+                        slide["slide_num"] = next_page_num
+                        slide["page"] = next_page_num
+                        slide["source_file"] = src_label
+                        merged_data.append(slide)
+                        next_page_num += 1
+            finally:
+                shutil.rmtree(part_base, ignore_errors=True)
 
         if cancel_check and cancel_check():
             return None
 
-        if not staged_entries:
+        if not merged_data:
             logger.warning("Merged extraction produced zero pages")
             return None
 
@@ -3240,37 +3404,26 @@ def process_files_merged(
         raw_name = (
             merged_name if merged_name else f"{Path(display_names[0]).stem}_merged"
         )
-        safe_stem = _safe_stem(raw_name) or "merged"
-        doc_dir = out_base / safe_stem
-        if doc_dir.exists() and any(doc_dir.iterdir()):
-            safe_stem = f"{safe_stem}_{int(time.time())}"
-            doc_dir = out_base / safe_stem
+        doc_dir = _resolve_non_colliding_doc_dir(out_base, raw_name, fallback="merged")
 
         img_dir = doc_dir / "images"
         doc_dir.mkdir(parents=True, exist_ok=True)
         img_dir.mkdir(parents=True, exist_ok=True)
 
-        merged_data: list[dict[str, Any]] = []
-        for page_num, (src_name, slide) in enumerate(staged_entries, start=1):
+        for slide in merged_data:
             if cancel_check and cancel_check():
                 shutil.rmtree(doc_dir, ignore_errors=True)
                 return None
 
-            old_img = slide.get("image_path")
-            if isinstance(old_img, str) and old_img:
-                old_img_path = Path(old_img)
-                ext = old_img_path.suffix.lower() or ".jpg"
-                dest_img = img_dir / f"slide_{page_num}{ext}"
-                if old_img_path.is_file():
-                    shutil.copy2(old_img_path, dest_img)
+            staged_name = slide.pop("_staged_img_name", None)
+            if isinstance(staged_name, str) and staged_name:
+                src_staged = stage_images / staged_name
+                dest_img = img_dir / staged_name
+                if src_staged.is_file():
+                    shutil.move(str(src_staged), str(dest_img))
                 slide["image_path"] = str(dest_img)
             else:
                 slide["image_path"] = None
-
-            slide["slide_num"] = page_num
-            slide["page"] = page_num
-            slide["source_file"] = src_name
-            merged_data.append(slide)
 
         json_path = doc_dir / "input_data.json"
         with open(json_path, "w", encoding="utf-8") as f:
