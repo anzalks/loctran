@@ -13,7 +13,7 @@ Files remain on your machine and communicate only with your local Ollama daemon 
 :::{container} loctran-demo-showcase
 ![Animated preview of Loctran translating a French PDF to English and rendering the side-by-side HTML overlay report](../demo/loctran_demo.gif)
 
-**End-to-end local workflow**: Upload a PDF, choose source and target languages with local Ollama models, track the 4-stage pipeline strip, and inspect the layout-preserving HTML overlay report.
+**End-to-end local workflow**: Queue 1 to 50 PDFs, images, or text files (translating or converting separately by default or toggling one-click Merge), customize **Output Name** without overwriting existing files, track the 4-stage pipeline strip, and inspect the layout-preserving HTML overlay report.
 :::
 
 ## Quick Install
@@ -44,7 +44,7 @@ Install Python 3.10+, platform Tesseract language packs, and local Ollama models
 
 [Quickstart](quickstart.md)
 
-Translate your first PDF in the Web UI, batch-process a folder of scans from the terminal, or compress a document to a target byte size.
+Translate or convert single files, 50-file batches, or one-click merged documents in the Web UI and terminal with custom output names.
 :::
 
 :::{container} loctran-nav-card
@@ -52,7 +52,7 @@ Translate your first PDF in the Web UI, batch-process a folder of scans from the
 
 [Web UI Guide](web-ui.md)
 
-Walk through the 6-screen interface tour covering language packs, Vision OCR, live 4-stage progress, cancellation, and format conversion.
+Walk through the 6-screen interface tour covering multi-file queues, one-click Merge, Output Name, Vision OCR, 4-stage progress, and byte-budget conversion.
 :::
 
 :::{container} loctran-nav-card
@@ -60,7 +60,7 @@ Walk through the 6-screen interface tour covering language packs, Vision OCR, li
 
 [CLI Reference](cli.md)
 
-Look up subcommands, flags, exit codes, multi-script language pack codes, and output directory layouts for automated pipelines.
+Look up `loctran serve`, `translate`, `convert`, and `doctor` flags, `--merge` and `--name` options, multi-script language pack codes, and output directory layouts.
 :::
 
 :::{container} loctran-nav-card
@@ -76,7 +76,7 @@ Understand digital-vs-OCR routing, TranslateGemma RAM sizing, persistent configu
 
 [Security & Privacy](security.md)
 
-Review loopback isolation, upload directory confinement, same-origin request guards, Content Security Policy headers, and process safety.
+Review loopback isolation, batch upload confinement, same-origin CSRF guards, air-gapped CSP headers, TLS verification, and license compliance.
 :::
 
 ::::
@@ -86,21 +86,22 @@ Review loopback isolation, upload directory confinement, same-origin request gua
 Loctran preserves source page geometry by separating page rasterization from text extraction and positioning translated boxes directly over each rendered page image.
 
 ```text
-Input file (.pdf, .jpg, .jpeg, .png, .txt)
-  -> Adaptive rasterization (pypdfium2: 144 DPI digital / 288 DPI OCR)
+Input files (1 to 50 .pdf, .jpg, .jpeg, .png, .txt; separate batch or one-click merge)
+  -> Bounded O(1)-page-RAM rasterization (pypdfium2: 144 DPI digital / 288 DPI OCR, 16 MP cap)
   -> Digital text (get_textpage) or OCR (Tesseract hOCR / Ollama vision)
   -> Cross-script-safe box deduplication and paragraph line grouping
   -> Local Ollama translation (TranslateGemma prompt or JSON batch)
-  -> Standalone HTML overlay report with ResizeObserver DOM fitting
+  -> Standalone HTML overlay report (or batch index.html) with ResizeObserver DOM fitting
 ```
 
 | Capability | Summary |
 | --- | --- |
-| Adaptive PDF rendering & digital extraction | Reads clean digital PDF text coordinates directly via pypdfium2 at 144 DPI without Poppler, Ghostscript, or pdfplumber, upgrading to 288 DPI only when OCR is required |
+| Multi-file batching, one-click merge & Output Name | Queues 1 to 50 files in Translator and Converter (separate batch outputs by default or one-click merged reports/PDFs), collapses numbered series (`invoice_01` + `invoice_02` -> `invoice`), and increments `_2`, `_3` without overwriting |
+| Adaptive PDF rendering & digital extraction | Reads clean digital PDF text coordinates directly via pypdfium2 at 144 DPI (`16 MP` page cap) without Poppler, Ghostscript, or pdfplumber, upgrading to 288 DPI only when OCR is required |
 | Resilient bilingual & dark-page OCR | Recovers broken PDF font encodings automatically, pairs non-Latin scripts with English on bilingual pages, normalizes dark backgrounds, and routes seals or handwriting to Vision OCR |
 | Model-aware local translation | Formats TranslateGemma requests with its native single-turn language prompt and validates batched JSON outputs across general Ollama chat models |
 | Layout-preserving HTML overlay | Matches outer-perimeter background color and contrast, preserves native vector typography on target-language text, expands headings inside page borders, and supports CJK and RTL scripts |
-| Byte-budget conversion & compression | Compresses PDFs and images to target KB/MB budgets, converts images to PDF, and exports multi-page PDFs to `.zip` image archives locally |
+| `O(1)`-page-RAM byte-budget conversion | Preserves compact vector PDF pages losslessly, normalizes photos to `<= 842 pt` A4/Letter pages, binary-searches quality (`216`..`72` DPI, `Q` up to `95`, adaptive PNG palettes) under a `12 MP` page cap, and exports multi-page or batch `.zip` archives |
 
 ```{toctree}
 :maxdepth: 2

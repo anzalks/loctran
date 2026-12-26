@@ -187,6 +187,15 @@ def _unique_output_dir(directory: Path, stem: str) -> Path:
     return candidate
 
 
+def _format_reduction(original_size: int, compressed_size: int) -> str:
+    """Return formatted reduction percentage only when positive (> 0.0%), else ''."""
+    if original_size > 0 and compressed_size < original_size:
+        pct = (1 - compressed_size / original_size) * 100
+        if round(pct, 1) > 0.0:
+            return f"{pct:.1f}%"
+    return ""
+
+
 # F5.5: module-level keyword sets shared by endpoint validation and role filter
 _VISION_KEYWORDS: tuple[str, ...] = (
     "vision",
@@ -918,10 +927,8 @@ def run_batch_conversion(
             jobs[job_id]["stats"] = {
                 "original": format_size(result["original_size"]),
                 "compressed": format_size(result["compressed_size"]),
-                "reduction": (
-                    f"{(1 - result['compressed_size'] / result['original_size']) * 100:.1f}%"
-                    if result["original_size"] > 0
-                    else "0%"
+                "reduction": _format_reduction(
+                    int(result["original_size"]), int(result["compressed_size"])
                 ),
                 "file_count": len(file_items),
                 "merged": bool(merge),
@@ -1032,16 +1039,15 @@ def run_conversion(
             jobs[job_id]["stats"] = {
                 "original": format_size(result["original_size"]),
                 "compressed": format_size(result["compressed_size"]),
-                "reduction": (
-                    f"{(1 - result['compressed_size'] / result['original_size']) * 100:.1f}%"
-                    if result["original_size"] > 0
-                    else "0%"
+                "reduction": _format_reduction(
+                    int(result["original_size"]), int(result["compressed_size"])
                 ),
                 "saved_as": Path(jobs[job_id]["result_path"]).name,
             }
             upsert_job(jobs[job_id])
             logger.info(
-                f"Job {job_id}: Completed. Reduction: {jobs[job_id]['stats']['reduction']}"
+                f"Job {job_id}: Completed. Reduction: "
+                f"{jobs[job_id]['stats']['reduction'] or 'none'}"
             )
 
         except Exception as e:

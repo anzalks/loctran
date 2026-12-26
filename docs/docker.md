@@ -58,14 +58,14 @@ Loctran stores runtime state under `LOCTRAN_HOME` (`/root/.loctran` inside the c
 
 Jobs started from the Web UI without a custom output folder write results to the home `Documents` directory:
 
-- `/root/Documents/Loctran_Translations/`: Translation folders, each holding `<stem>.html`, `input_data.json`, and `images/`.
-- `/root/Documents/Loctran_Conversions/`: Compressed and converted files from the Converter workspace.
+- `/root/Documents/Loctran_Translations/`: Single-file (`<stem>/`), separate batch (`<base>_batch/index.html`), and merged (`<base>_merged/`) translation folders.
+- `/root/Documents/Loctran_Conversions/`: Compressed PDFs/images, merged PDFs, and batch `.zip` archives from the Converter workspace (incrementing `_2`, `_3` without overwriting).
 
 Mount named volumes or host directories at both `/root/.loctran` and `/root/Documents` to keep job history and translated reports across container recreations.
 
-## Run Headless CLI Translations in Docker
+## Run Headless CLI Translations and Conversions in Docker
 
-Override the container command to run one-off batch translations against a mounted host document directory without starting the web server:
+Override the container command to run one-off batch translations, merges, or byte-budget conversions against a mounted host document directory without starting the web server:
 
 ```bash
 docker run --rm \
@@ -73,5 +73,5 @@ docker run --rm \
   -e OLLAMA_HOST=http://host.docker.internal:11434 \
   -v "$(pwd)/documents:/docs" \
   loctran:latest \
-  loctran translate /docs/input.pdf --lang English --source-lang fr --output /docs/outputs
+  loctran translate /docs/cover.png /docs/input.pdf --lang English --source-lang fr --merge --output /docs/outputs
 ```

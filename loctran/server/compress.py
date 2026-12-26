@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -299,6 +300,95 @@ def _encode_single_page_pdf(
         optimize=True,
     )
     return buf.getvalue()
+
+
+def _build_indexed_flate_pdf(rgb_img: Image.Image, eff_dpi: float) -> bytes | None:
+    """Build a 100% lossless /Indexed /DeviceRGB /FlateDecode 1-page PDF for <=256-color PNGs."""
+    w, h = rgb_img.size
+    if w <= 0 or h <= 0 or eff_dpi <= 0:
+        return None
+    pal_im = rgb_img.quantize(colors=256, dither=Image.Dither.NONE)
+    try:
+        raw_pal = bytes(pal_im.getpalette() or [])
+        padded_pal = (raw_pal + (b"\x00" * 768))[:768]
+        pal_z = zlib.compress(padded_pal, 9)
+        idx_z = zlib.compress(pal_im.tobytes(), 9)
+    finally:
+        _close_quietly(pal_im)
+
+    pw = w * 72.0 / eff_dpi
+    ph = h * 72.0 / eff_dpi
+    content = f"q {pw:.4f} 0 0 {ph:.4f} 0 0 cm /Im0 Do Q".encode("ascii")
+
+    objs: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.4f} {ph:.4f}] "
+            f"/Resources << /XObject << /Im0 4 0 R >> >> /Contents 6 0 R >>"
+        ).encode("ascii"),
+        (
+            f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
+            f"/ColorSpace [/Indexed /DeviceRGB 255 5 0 R] /BitsPerComponent 8 "
+            f"/Filter /FlateDecode /Length {len(idx_z)} >>\nstream\n"
+        ).encode("ascii")
+        + idx_z
+        + b"\nendstream",
+        f"<< /Filter /FlateDecode /Length {len(pal_z)} >>\nstream\n".encode("ascii")
+        + pal_z
+        + b"\nendstream",
+        f"<< /Length {len(content)} >>\nstream\n".encode("ascii")
+        + content
+        + b"\nendstream",
+    ]
+
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets: list[int] = []
+    for obj_num, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{obj_num} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
+    xref_pos = len(out)
+    n_total = len(objs) + 1
+    out += f"xref\n0 {n_total}\n0000000000 65535 f \n".encode("ascii")
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode("ascii")
+    out += (
+        f"trailer\n<< /Size {n_total} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+    ).encode("ascii")
+    return bytes(out)
+
+
+def _initial_embedded_pdf_bytes(
+    rgb_img: Image.Image,
+    base_dpi: float,
+    in_ext: str,
+    original_size: int,
+    target_size: int | None = None,
+) -> bytes:
+    """Choose optimal initial 1-page PDF embedding (lossless Flate for <=256-color PNG, Q88 anti-bloat for JPG)."""
+    q95_bytes = _encode_single_page_pdf(rgb_img, base_dpi, 95)
+    chosen = q95_bytes
+
+    if in_ext == ".png":
+        colors = rgb_img.getcolors(maxcolors=256)
+        if colors is not None:
+            total_px = max(1, rgb_img.width * rgb_img.height)
+            top4_px = sum(sorted((cnt for cnt, _c in colors), reverse=True)[:4])
+            if len(colors) <= 64 or (top4_px / float(total_px)) >= 0.35:
+                flate_bytes = _build_indexed_flate_pdf(rgb_img, base_dpi)
+                if flate_bytes is not None and len(flate_bytes) < len(chosen):
+                    chosen = flate_bytes
+    elif in_ext in (".jpg", ".jpeg") and original_size > 0:
+        if len(q95_bytes) > original_size * 1.25 and (
+            target_size is None or len(q95_bytes) <= target_size
+        ):
+            q88_bytes = _encode_single_page_pdf(rgb_img, base_dpi, 88)
+            if len(q88_bytes) < len(q95_bytes) and (
+                target_size is None or len(q88_bytes) <= target_size
+            ):
+                chosen = q88_bytes
+
+    return chosen
 
 
 def _estimate_sample_pdf_size(
@@ -1088,6 +1178,7 @@ def _convert_image_to_pdf(
 ) -> dict[str, Any]:
     """F6.1: Single-pass PDF embedding with normalized geometry & binary-searched Q."""
     original_size = Path(input_path).stat().st_size
+    in_ext = Path(input_path).suffix.lower()
     out_p = Path(output_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1110,7 +1201,9 @@ def _convert_image_to_pdf(
             return buf.getvalue()
 
         q_min, q_max = 28, 95
-        init_bytes = _encode_pdf(rgb_img, 1.0, q_max)
+        init_bytes = _initial_embedded_pdf_bytes(
+            rgb_img, base_dpi, in_ext, original_size, target_size
+        )
         init_size = len(init_bytes)
 
         if target_size is None or init_size <= target_size:
@@ -1263,19 +1356,14 @@ def merge_and_compress_files(
                 finally:
                     _close_quietly(src_pdf)
             else:
+                p_size = Path(p).stat().st_size
                 with Image.open(p) as raw_img:
                     rgb = _to_upright_rgb(raw_img, MAX_RENDER_PIXELS)
                 try:
                     base_dpi = _normalized_pdf_dpi(rgb.width, rgb.height)
-                    pdf_buf = io.BytesIO()
-                    rgb.save(
-                        pdf_buf,
-                        "PDF",
-                        resolution=base_dpi,
-                        quality=95,
-                        optimize=True,
+                    pdf_bytes = _initial_embedded_pdf_bytes(
+                        rgb, base_dpi, ext, p_size, target_size
                     )
-                    pdf_bytes = pdf_buf.getvalue()
                 finally:
                     _close_quietly(rgb)
                 img_pdf = pdfium.PdfDocument(pdf_bytes)

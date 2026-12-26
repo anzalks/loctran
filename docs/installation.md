@@ -4,7 +4,7 @@ Loctran runs on macOS, Linux, and Windows with Python 3.10 through 3.13. A compl
 
 ## 1. Install the Python Package
 
-Install Loctran from PyPI inside a virtual environment or user Python environment. The core wheel pulls lightweight pure-Python and wheel dependencies (FastAPI, Uvicorn, Click, pypdfium2, Pillow, pytesseract, langdetect, Pydantic, and the Ollama client) without OpenCV, NumPy, Poppler, Ghostscript, or pdfplumber.
+Install Loctran from PyPI inside a virtual environment or user Python environment. The core wheel installs 10 permissive-licensed runtime dependencies on Python 3.11 through 3.13 (11 on Python 3.10 with `tomli`): `click`, `fastapi`, `langdetect`, `ollama`, `Pillow`, `pydantic`, `pypdfium2`, `pytesseract`, `python-multipart`, and `uvicorn` (without OpenCV, NumPy, Poppler, Ghostscript, or pdfplumber).
 
 ```bash
 python -m pip install --upgrade pip

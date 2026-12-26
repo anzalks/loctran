@@ -913,7 +913,7 @@ class TestGetSegmentsHybridBranches:
             "<span class='ocr_line' title='bbox 10 20 320 44; x_size 24.0'>"
             "<span class='ocrx_word' title='bbox 10 20 90 44; x_wconf 93'>विद्या</span> "
             "<span class='ocrx_word' title='bbox 96 20 180 44; x_wconf 95'>वाचस्पति</span> "
-            "<span class='ocrx_word' title='bbox 190 20 320 44; x_wconf 96'>TIFR</span>"
+            "<span class='ocrx_word' title='bbox 190 20 320 44; x_wconf 96'>NISC</span>"
             "</span></div>"
         )
 
@@ -945,7 +945,7 @@ class TestGetSegmentsHybridBranches:
 
         assert "hin+eng" in seen_langs
         joined = " ".join(s["text"] for s in segs)
-        assert "विद्या" in joined and "TIFR" in joined
+        assert "विद्या" in joined and "NISC" in joined
 
     def test_bilingual_low_conf_crop_osd_detects_devanagari_when_full_page_votes_latin(
         self, tmp_path
@@ -970,10 +970,10 @@ class TestGetSegmentsHybridBranches:
         texts = (
             [f"gib{i}" for i in range(4)]
             + [
-                "TATA",
+                "NATIONAL",
                 "INSTITUTE",
                 "OF",
-                "FUNDAMENTAL",
+                "ADVANCED",
                 "RESEARCH",
                 "DOCTOR",
                 "OF",
@@ -995,8 +995,8 @@ class TestGetSegmentsHybridBranches:
         bilingual_hocr = (
             "<div class='ocr_page'>"
             "<span class='ocr_line' title='bbox 50 40 520 70; x_size 26.0'>"
-            "<span class='ocrx_word' title='bbox 50 40 160 70; x_wconf 94'>टाटा</span> "
-            "<span class='ocrx_word' title='bbox 170 40 320 70; x_wconf 95'>मूलभूत</span> "
+            "<span class='ocrx_word' title='bbox 50 40 160 70; x_wconf 94'>राष्ट्रीय</span> "
+            "<span class='ocrx_word' title='bbox 170 40 320 70; x_wconf 95'>विज्ञान</span> "
             "<span class='ocrx_word' title='bbox 330 40 520 70; x_wconf 93'>अनुसंधान</span>"
             "</span>"
             "<span class='ocr_line' title='bbox 50 185 540 215; x_size 24.0'>"
@@ -1052,7 +1052,7 @@ class TestGetSegmentsHybridBranches:
         assert seen_configs[0] == "-c min_characters_to_try=10"
         assert "hin+eng" in seen_langs
         joined = " ".join(s["text"] for s in segs)
-        assert "मूलभूत" in joined and "PHILOSOPHY" in joined
+        assert "विज्ञान" in joined and "PHILOSOPHY" in joined
 
     def test_auto_detect_lang_not_installed_warns(self, tmp_path):
         import loctran.extract as ext
@@ -1727,7 +1727,9 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         import loctran.extract as ext
 
         # Signal A: replacement char \ufffd, raw (cid:...), C0/C1 controls, PUA in word
-        assert ext._has_corrupted_digital_encoding("टाटा मूलभूत अनुसंधान सं\ufffdथान", [])
+        assert ext._has_corrupted_digital_encoding(
+            "राष्ट्रीय विज्ञान अनुसंधान सं\ufffdथान", []
+        )
         assert ext._has_corrupted_digital_encoding(
             "Academic Council (cid:14) degree certificate", []
         )
@@ -1743,7 +1745,7 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
 
         # Signal C: intra-word non-Latin + ASCII letters, symbols, or sandwiched digits
         assert ext._has_corrupted_digital_encoding(
-            "अंKल कLामक शाMल हमीद को एतद् Pारा", []
+            "विKा पLिषद् शाMा नमूना को एतद् Pारा", []
         )
         assert ext._has_corrupted_digital_encoding("िव&ाान ए&ं )िण*त का रा+,ीय [दान", [])
         assert ext._has_corrupted_digital_encoding("समि&0&ि&1ालय ि&1ा", [])
@@ -1751,8 +1753,8 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         # Clean negatives: logical Unicode Devanagari (including nukta, anusvara,
         # candrabindu, visarga) + English + standalone Wingdings bullet \uf0b7
         clean_bilingual = (
-            "टाटा मूलभूत अनुसंधान संस्थान विद्या वाचस्पति की उपाधि प्रदान की जाती है। "
-            "फ़ज़ल अतः चाँद TATA INSTITUTE OF FUNDAMENTAL RESEARCH"
+            "राष्ट्रीय विज्ञान अनुसंधान संस्थान विद्या वाचस्पति की उपाधि प्रदान की जाती है। "
+            "फ़ज़ल अतः चाँद NATIONAL INSTITUTE OF SCIENCE"
         )
         assert not ext._has_corrupted_digital_encoding(clean_bilingual, [])
         assert not ext._has_corrupted_digital_encoding(
@@ -1786,9 +1788,9 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         Image.new("RGB", (800, 600), "white").save(img_file)
 
         corrupted_text = (
-            "टाटा मूलभूत अनुसंधान सं\ufffdथान TATA INSTITUTE OF FUNDAMENTAL RESEARCH "
+            "राष्ट्रीय विज्ञान अनुसंधान सं\ufffdथान NATIONAL INSTITUTE OF SCIENCE "
             "भारत सरकार का नािभकीय िव&ाान ए&ं )िण*त का रा+,ीय समि&0&ि&1ालय "
-            "अंKल कLामक शाMल हमीद की उEािध [दान की जाती है।"
+            "विKा पLिषद् शाMा नमूना की उEािध [दान की जाती है।"
         )
         corrupted_words = [
             {
@@ -1819,13 +1821,13 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
 
         clean_ocr_segs = [
             {
-                "text": "टाटा मूलभूत अनुसंधान संस्थान",
+                "text": "राष्ट्रीय विज्ञान अनुसंधान संस्थान",
                 "bbox": [100, 40, 600, 32],
                 "min_word_height": 30,
                 "method": "Dual-Pass OCR",
             },
             {
-                "text": "TATA INSTITUTE OF FUNDAMENTAL RESEARCH",
+                "text": "NATIONAL INSTITUTE OF SCIENCE",
                 "bbox": [100, 80, 600, 28],
                 "min_word_height": 26,
                 "method": "Dual-Pass OCR",
@@ -1855,7 +1857,7 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         assert len(slide["segments"]) == 2
         assert "\ufffd" not in slide["full_text"]
         assert "िव&ाान" not in slide["full_text"]
-        assert "टाटा मूलभूत अनुसंधान संस्थान" in slide["full_text"]
+        assert "राष्ट्रीय विज्ञान अनुसंधान संस्थान" in slide["full_text"]
 
     def test_cross_script_merge_guard_keeps_devanagari_and_english_lines_separate(self):
         import loctran.extract as ext
@@ -1971,7 +1973,7 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
             "</span>"
             "<span class='ocr_line' title='bbox 50 170 520 192; x_size 22.0'>"
             "<span class='ocrx_word' title='bbox 50 170 95 192; x_wconf 45'>eS</span> "
-            "<span class='ocrx_word' title='bbox 200 170 520 192; x_wconf 95'>टाटा मूलभूत संस्थान</span>"
+            "<span class='ocrx_word' title='bbox 200 170 520 192; x_wconf 95'>राष्ट्रीय विज्ञान संस्थान</span>"
             "</span>"
             "<span class='ocr_line' title='bbox 50 220 540 242; x_size 22.0'>"
             "<span class='ocrx_word' title='bbox 50 220 190 242; x_wconf 94'>राष्ट्रीय केंद्र</span> "
@@ -1998,8 +2000,8 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         )
         # Line 2 split across blank gutter; Lines 3 & 4 did NOT bridge across icon / blue crest!
         assert "मुंबई" in texts and "कुलसचिव" in texts
-        assert "टाटा मूलभूत संस्थान" in texts
-        assert not any("eS" in t and "टाटा" in t for t in texts)
+        assert "राष्ट्रीय विज्ञान संस्थान" in texts
+        assert not any("eS" in t and "राष्ट्रीय" in t for t in texts)
         assert "राष्ट्रीय केंद्र" in texts and "समविश्वविद्यालय" in texts
         fake_pytess.image_to_string.assert_called_once()
         assert fake_pytess.image_to_string.call_args[1]["config"] == "--psm 7"
@@ -2281,11 +2283,11 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
 
         import loctran.extract as ext
 
-        # 1. Clean bilingual slash labels ("दूरभाष/Telephone", "भारत/Mumbai") must NOT
+        # 1. Clean bilingual slash labels ("दूरभाष/Telephone", "भारत/New") must NOT
         # false-positive as broken ToUnicode glyph-collision corruption.
         slash_bilingual = (
-            "मुंबई, भारत/Mumbai, India दूरभाष/Telephone : 022-2278 "
-            "ईमेल/Email : ast@tifr.res.in (समविश्वविद्यालय/Deemed to be University)"
+            "नई दिल्ली, भारत/New Delhi, India दूरभाष/Telephone : 011-5550 0199 "
+            "ईमेल/Email : registry@example.edu (समविश्वविद्यालय/Deemed to be University)"
         )
         assert not ext._has_corrupted_digital_encoding(
             slash_bilingual, [{"text": t} for t in slash_bilingual.split()]
@@ -2377,7 +2379,7 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
             return (
                 "<div class='ocr_page'>"
                 "<span class='ocr_line' title='bbox 80 34 500 50; x_size 18.0'>"
-                "<span class='ocrx_word' title='bbox 80 34 500 50; x_wconf 92'>टाटा मूलभूत संस्थान</span>"
+                "<span class='ocrx_word' title='bbox 80 34 500 50; x_wconf 92'>राष्ट्रीय विज्ञान संस्थान</span>"
                 "</span></div>"
             ).encode("utf-8")
 
@@ -2412,4 +2414,4 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         assert seen_masked_pixels and seen_masked_pixels[0] == (255, 255, 255)
         out_texts = " ".join(s["text"] for s in res["segments"])
         assert "TO WHOMSOEVER IT MAY CONCERN" in out_texts
-        assert "टाटा मूलभूत संस्थान" in out_texts
+        assert "राष्ट्रीय विज्ञान संस्थान" in out_texts

@@ -2892,3 +2892,107 @@ class TestBatchProcessAndConvertEndpoints:
                     srv.jobs[rt_cm.json()["job_id"]]["stats"]["saved_as"]
                     == expected_mdir
                 )
+
+    def test_positive_only_reduction_stats_and_ui_guard(self, client, tmp_path):
+        import io
+
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server import server as srv
+
+        # 1. Direct unit tests for _format_reduction: never negative or zero
+        assert srv._format_reduction(27_400, 54_400) == ""
+        assert srv._format_reduction(10_000, 10_000) == ""
+        assert srv._format_reduction(100_000, 99_990) == ""
+        assert srv._format_reduction(0, 0) == ""
+        assert srv._format_reduction(0, 512) == ""
+        assert srv._format_reduction(100_000, 40_000) == "60.0%"
+
+        out_root = tmp_path / "reduction_checks"
+        out_root.mkdir(parents=True, exist_ok=True)
+
+        # 2. Single /convert where PDF container bytes >= tiny JPEG bytes -> reduction == ""
+        tiny_buf = io.BytesIO()
+        tiny_im = PILImage.new("RGB", (16, 16), (120, 150, 180))
+        try:
+            tiny_im.save(tiny_buf, "JPEG", quality=60)
+        finally:
+            tiny_im.close()
+        tiny_jpg_bytes = tiny_buf.getvalue()
+
+        u_single = self._stage_upload(srv, "tiny.jpg", tiny_jpg_bytes)
+        r_single = client.post(
+            "/convert",
+            params={
+                "filename": "tiny.jpg",
+                "saved_path": str(u_single),
+                "target_size": "1MB",
+                "output_format": "pdf",
+                "output_path": str(out_root),
+            },
+        )
+        assert r_single.status_code == 200
+        j_single = srv.jobs[r_single.json()["job_id"]]
+        assert j_single["status"] == "completed"
+        assert j_single["stats"]["reduction"] == ""
+
+        # 3. Batch /convert/batch where merged PDF >= sum of tiny JPEGs -> reduction == ""
+        u_b1 = self._stage_upload(srv, "tiny_a.jpg", tiny_jpg_bytes)
+        u_b2 = self._stage_upload(srv, "tiny_b.jpg", tiny_jpg_bytes)
+        r_batch = client.post(
+            "/convert/batch",
+            json={
+                "files": [
+                    {"filename": "tiny_a.jpg", "saved_path": str(u_b1)},
+                    {"filename": "tiny_b.jpg", "saved_path": str(u_b2)},
+                ],
+                "target_size": "1MB",
+                "output_format": "pdf",
+                "output_path": str(out_root),
+                "merge": True,
+            },
+        )
+        assert r_batch.status_code == 200
+        j_batch = srv.jobs[r_batch.json()["job_id"]]
+        assert j_batch["status"] == "completed"
+        assert j_batch["stats"]["reduction"] == ""
+
+        # 4. Single /convert where compressed_size < original_size -> positive "XX.X%"
+        pdf_buf = io.BytesIO()
+        pdoc = pdfium.PdfDocument.new()
+        try:
+            pdoc.new_page(200, 200)
+            pdoc.save(pdf_buf)
+        finally:
+            pdoc.close()
+        bloated_pdf_bytes = pdf_buf.getvalue() + b"\n%" + (b"0" * 40_000)
+
+        u_bloat = self._stage_upload(srv, "bloated.pdf", bloated_pdf_bytes)
+        r_pos = client.post(
+            "/convert",
+            params={
+                "filename": "bloated.pdf",
+                "saved_path": str(u_bloat),
+                "target_size": "10KB",
+                "output_format": "pdf",
+                "output_path": str(out_root),
+            },
+        )
+        assert r_pos.status_code == 200
+        j_pos = srv.jobs[r_pos.json()["job_id"]]
+        assert j_pos["status"] == "completed"
+        red_val = j_pos["stats"]["reduction"]
+        assert red_val.endswith("%")
+        assert not red_val.startswith("-")
+        assert float(red_val.rstrip("%")) > 0.0
+
+        # 5. Static UI app.js showResult guards against negative / zero stats.reduction
+        static_app_js = Path(srv.__file__).resolve().parent / "static" / "app.js"
+        app_js_src = static_app_js.read_text(encoding="utf-8")
+        show_idx = app_js_src.index("function showResult(")
+        show_block = app_js_src[show_idx : show_idx + 2800]
+        assert "!rawReduction.startsWith('-')" in show_block
+        assert "rawReduction !== '0%'" in show_block
+        assert "rawReduction !== '0.0%'" in show_block
+        assert "reductionPct > 0" in show_block

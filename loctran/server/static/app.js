@@ -1748,7 +1748,19 @@
                 desc = 'Conversion complete.';
             }
             if (stats.original && stats.compressed) {
-                const reduction = stats.reduction ? ` (${stats.reduction} reduction)` : '';
+                const rawReduction =
+                    typeof stats.reduction === 'string' ? stats.reduction.trim() : '';
+                const reductionPct = rawReduction ? parseFloat(rawReduction) : 0;
+                const hasPositiveReduction =
+                    rawReduction.length > 0 &&
+                    !rawReduction.startsWith('-') &&
+                    rawReduction !== '0%' &&
+                    rawReduction !== '0.0%' &&
+                    Number.isFinite(reductionPct) &&
+                    reductionPct > 0;
+                const reduction = hasPositiveReduction
+                    ? ` (${rawReduction} reduction)`
+                    : '';
                 desc += ` ${stats.original} \u2192 ${stats.compressed}${reduction}.`;
             }
             resultDesc.textContent = desc + savedAs;

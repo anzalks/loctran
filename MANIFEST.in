@@ -1,4 +1,4 @@
-include LICENSE THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md CLA.md
+include LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md CHANGELOG.md SECURITY.md CLA.md
 recursive-include loctran/server/static *
 recursive-include tests *.py
 

@@ -60,8 +60,14 @@ loctran
 # Translate a single file from the terminal
 loctran translate document.pdf --lang French --source-lang en
 
-# Translate an entire folder of PDFs or images
+# Translate an entire folder of PDFs or images separately
 loctran translate ./scans --lang English --output ./translated
+
+# Merge multiple files into one named translated report
+loctran translate cover.png report.pdf --lang English --merge --name full_report
+
+# Compress or merge files to a target byte budget
+loctran convert scan_01.jpg scan_02.jpg --merge --size 1.5MB --name scans_packet
 ```
 
 ## 7. Troubleshooting

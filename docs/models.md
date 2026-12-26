@@ -78,7 +78,7 @@ Legacy `[translate]` sections from pre-0.1.3 configurations (`default_model`, `d
 
 ## Third-Party Model Licenses
 
-Loctran is dual-licensed under AGPL-3.0-or-later and a commercial license, while Ollama model checkpoints carry separate upstream terms:
+Loctran is dual-licensed under `AGPL-3.0-or-later` and a commercial license (see [THIRD_PARTY_NOTICES.md](https://github.com/anzalks/loctran/blob/main/THIRD_PARTY_NOTICES.md) for the complete dependency and runtime license inventory), while Ollama model checkpoints carry separate upstream terms:
 
 - **GLM-OCR** (`glm-ocr`): Model weights use the MIT License and accompanying code uses Apache-2.0.
 - **TranslateGemma** (`translategemma:4b`, `translategemma:12b`): Distributed by Google under the [Gemma Terms of Use](https://ai.google.dev/gemma/terms) and the Gemma Prohibited Use Policy. Commercial use is permitted, and redistributors of model weights must include the Gemma Terms of Use.

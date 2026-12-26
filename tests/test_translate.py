@@ -1712,7 +1712,7 @@ class TestTranslatorAndRendererRegressions:
         wide_heading = {
             "text": "संस्थान प्रमाणपत्र",
             "translation": (
-                "TATA INSTITUTE OF FUNDAMENTAL RESEARCH OFFICIAL DOCTORAL "
+                "NATIONAL INSTITUTE OF ADVANCED SCIENCE OFFICIAL DOCTORAL "
                 "DEGREE CONVOCATION CERTIFICATE OF EXCELLENCE"
             ),
             "bbox": [350, 60, 300, 36],
@@ -1792,9 +1792,9 @@ class TestTranslatorAndRendererRegressions:
         assert _dominant_script_family("विद्या वाचस्पति") == "devanagari"
         assert _dominant_script_family("Doctor of Philosophy") == "latin"
         assert _text_matches_target_script("Doctor of Philosophy", "en") is True
-        assert _text_matches_target_script("टाटा INSTITUTE", "en") is False
-        assert _text_matches_target_script("TATA\u093f", "en") is False
-        assert _text_matches_target_script("TATA\ufffd", "en") is False
+        assert _text_matches_target_script("विज्ञान INSTITUTE", "en") is False
+        assert _text_matches_target_script("NISC\u093f", "en") is False
+        assert _text_matches_target_script("NISC\ufffd", "en") is False
         assert _text_matches_target_script("विद्या वाचस्पति", "hi") is True
         assert _text_matches_target_script("机器学习模型", "zh") is True
         assert _text_matches_target_script("Привет мир", "ru") is True
@@ -1861,7 +1861,7 @@ class TestTranslatorAndRendererRegressions:
 
         bilingual_segments = [
             {
-                "text": "TATA INSTITUTE OF FUNDAMENTAL RESEARCH",
+                "text": "NATIONAL INSTITUTE OF SCIENCE",
                 "bbox": [180, 40, 640, 30],
                 "min_word_height": 28,
                 "font_px": 30.0,
@@ -1879,7 +1879,7 @@ class TestTranslatorAndRendererRegressions:
                 "method": "Dual-Pass OCR",
             },
             {
-                "text": "टाटा मूलभूत अनुसंधान संस्थान",
+                "text": "राष्ट्रीय विज्ञान अनुसंधान संस्थान",
                 "bbox": [280, 148, 440, 30],
                 "min_word_height": 28,
                 "font_px": 30.0,
@@ -1930,7 +1930,7 @@ class TestTranslatorAndRendererRegressions:
 
         prompt_log: list[str] = []
         tr_map = {
-            "टाटा मूलभूत अनुसंधान संस्थान": "Tata Institute of Fundamental Research",
+            "राष्ट्रीय विज्ञान अनुसंधान संस्थान": "National Institute of Science",
             "विद्या परिषद् की अनुशंसा पर": "On the recommendation of the Academic Council",
             "आर्या शर्मा": "Arya Sharma",
             "मुंबई - १५ अगस्त": "Mumbai - 15 August Official Conferral Date",
@@ -2054,9 +2054,9 @@ class TestTranslatorAndRendererRegressions:
             },
             # Hindi heading with detached anusvara dots above y=100 and wide English translation
             {
-                "text": "टाटा मूलभूत अनुसंधान संस्थान",
+                "text": "राष्ट्रीय विज्ञान अनुसंधान संस्थान",
                 "translation": (
-                    "TATA INSTITUTE OF FUNDAMENTAL RESEARCH NATIONAL ACADEMIC CENTRE"
+                    "NATIONAL INSTITUTE OF ADVANCED SCIENCE ACADEMIC CENTRE"
                 ),
                 "bbox": [250, 100, 500, 36],
                 "min_word_height": 36,
@@ -2118,7 +2118,7 @@ class TestTranslatorAndRendererRegressions:
         )
         assert _is_rtl_text("جامعة العلوم والتكنولوجيا") is True
         assert _is_rtl_text("שלום עולם") is True
-        assert _is_rtl_text("Tata Institute") is False
+        assert _is_rtl_text("National Institute") is False
 
         # 2. Right-aligned Arabic source translated to longer Arabic expands LEFTWARD (x0 < 780)
         # with text-align: right; CJK translation expands wider than 0.62*len.

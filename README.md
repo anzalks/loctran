@@ -50,7 +50,7 @@ Full documentation, configuration tables, security architecture, and Python API 
 
 ## Quick Install
 
-`pip install loctran` installs 10 runtime dependencies (CLI, FastAPI Web UI, pypdfium2 rasterizer and digital text extractor, Pillow adaptive preprocessing, pytesseract, and Ollama client) without OpenCV, NumPy, or pdfplumber.
+`pip install loctran` installs 10 runtime dependencies on Python 3.11+ (11 on Python 3.10 with `tomli`) bundling the CLI, FastAPI Web UI, pypdfium2 rasterizer and digital text extractor, Pillow adaptive preprocessing, pytesseract, and Ollama client without OpenCV, NumPy, or pdfplumber.
 
 ```bash
 pip install loctran
@@ -217,6 +217,7 @@ On Linux Docker Engine, add `--add-host=host.docker.internal:host-gateway`. The 
 
 - **Documentation**: [loctran.readthedocs.io/en/latest/](https://loctran.readthedocs.io/en/latest/) (build locally with `pip install -e ".[docs]"` and `make docs`).
 - **Contributing**: See [CONTRIBUTING.md](https://github.com/anzalks/loctran/blob/main/CONTRIBUTING.md) for test, lint, type-check, screenshot, and pull request workflows.
+- **Security & Third-Party Notices**: See [SECURITY.md](https://github.com/anzalks/loctran/blob/main/SECURITY.md) and [THIRD_PARTY_NOTICES.md](https://github.com/anzalks/loctran/blob/main/THIRD_PARTY_NOTICES.md).
 - **Release History**: See [CHANGELOG.md](https://github.com/anzalks/loctran/blob/main/CHANGELOG.md).
 
 ---
@@ -232,4 +233,4 @@ Loctran is dual-licensed:
 
 Copyright (C) 2026 Anzal K. Shahul. All rights reserved.
 
-Recommended Ollama models (TranslateGemma and GLM-OCR) carry separate upstream terms documented in [THIRD_PARTY_LICENSES.md](https://github.com/anzalks/loctran/blob/main/THIRD_PARTY_LICENSES.md).
+All runtime Python dependencies (`BSD`, `MIT`, `Apache-2.0`), external system tools (`Tesseract OCR` and `Ollama`), and recommended Ollama model terms (TranslateGemma and GLM-OCR) are inventoried in [THIRD_PARTY_NOTICES.md](https://github.com/anzalks/loctran/blob/main/THIRD_PARTY_NOTICES.md) and [THIRD_PARTY_LICENSES.md](https://github.com/anzalks/loctran/blob/main/THIRD_PARTY_LICENSES.md).

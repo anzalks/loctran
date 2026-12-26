@@ -1044,3 +1044,167 @@ class TestLogoGeneratorAndDocs:
         ).read_text("utf-8")
         assert "- 0.2.x" in (tmp_path / "SECURITY.md").read_text("utf-8")
         assert len(changed) == 3
+
+    def test_license_tls_certificate_and_static_airgap_compliance(self):
+        import ast
+        import re
+        from pathlib import Path
+
+        if sys.version_info >= (3, 11):
+            import tomllib
+        else:
+            import tomli as tomllib  # type: ignore[no-redef]
+
+        import loctran
+
+        pkg_dir = Path(loctran.__file__).resolve().parent
+        repo_root = Path(__file__).resolve().parent.parent
+
+        # 1. LICENSE & pyproject.toml AGPL-3.0-or-later compliance
+        pyproject_path = repo_root / "pyproject.toml"
+        assert pyproject_path.is_file()
+        pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        proj_license = pyproject["project"]["license"]
+        if isinstance(proj_license, dict):
+            assert proj_license.get("text") == "AGPL-3.0-or-later"
+        else:
+            assert proj_license == "AGPL-3.0-or-later"
+
+        license_path = repo_root / "LICENSE"
+        assert license_path.is_file(), "LICENSE must exist in repo and sdist"
+        license_text = license_path.read_text(encoding="utf-8")
+        assert "GNU AFFERO GENERAL PUBLIC LICENSE" in license_text
+        assert "Version 3" in license_text
+
+        notices_path = repo_root / "THIRD_PARTY_NOTICES.md"
+        assert notices_path.is_file(), "THIRD_PARTY_NOTICES.md must exist"
+        notices_text = notices_path.read_text(encoding="utf-8")
+        assert "AGPL-3.0-or-later" in notices_text
+
+        security_path = repo_root / "SECURITY.md"
+        assert security_path.is_file(), "SECURITY.md must exist"
+        security_text = security_path.read_text(encoding="utf-8")
+        assert "Security Policy" in security_text
+
+        cla_path = repo_root / "CLA.md"
+        assert cla_path.is_file(), "CLA.md must exist"
+        cla_text = cla_path.read_text(encoding="utf-8")
+        assert "Contributor License Agreement" in cla_text
+        assert "AGPL-3.0" in cla_text
+
+        # 1b. Zero real/personal certificate PII strings across loctran/, tests/, scripts/, docs/
+        # Constructed via fragment concatenation / Unicode escapes so this test file itself
+        # embeds zero literal PII or institution certificate tokens.
+        pii_patterns = [
+            r"\b" + "ti" + r"fr\b",
+            r"\b" + "ta" + r"ta\b",
+            r"\b" + "ho" + r"mi\b",
+            r"\b" + "cola" + r"ba\b",
+            "022-" + "2278",
+            r"res\." + "in",
+            "\u091f\u093e\u091f\u093e",
+            "\u0905\u0902\u091c\u093c\u0932",
+            "\u0905\u0902K\u0932",
+            "\u0915L\u093e\u092e\u0915",
+            "\u0915\u0928\u094d\u0928\u093e\u092e",
+            "\u0936\u093e\u0939\u0941\u0932",
+            "\u0936\u093eM\u0932",
+            "\u0939\u092e\u0940\u0926",
+        ]
+        pii_re = re.compile("|".join(pii_patterns), re.IGNORECASE)
+        scan_exts = {
+            ".py",
+            ".md",
+            ".rst",
+            ".html",
+            ".css",
+            ".js",
+            ".json",
+            ".svg",
+            ".sh",
+        }
+        skip_parts = {"_build", "__pycache__", ".pytest_cache", ".ruff_cache"}
+        pii_hits: list[str] = []
+        scanned_files = 0
+        for rel_tree in ("loctran", "tests", "scripts", "docs"):
+            tree_dir = repo_root / rel_tree
+            if not tree_dir.is_dir():
+                continue
+            for fpath in sorted(tree_dir.rglob("*")):
+                if (
+                    not fpath.is_file()
+                    or fpath.suffix.lower() not in scan_exts
+                    or any(part in skip_parts for part in fpath.parts)
+                ):
+                    continue
+                scanned_files += 1
+                content = fpath.read_text(encoding="utf-8")
+                m = pii_re.search(content)
+                if m:
+                    pii_hits.append(f"{fpath.relative_to(repo_root)}: {m.group(0)}")
+        assert scanned_files >= 25
+        assert not pii_hits, f"Personal certificate / PII tokens found: {pii_hits}"
+
+        # 2. Zero TLS/SSL certificate verification bypasses across loctran/**/*.py
+        py_files = sorted(pkg_dir.rglob("*.py"))
+        assert len(py_files) >= 10
+        forbidden_tls_re = re.compile(
+            r"\bverify\s*=\s*False\b|\bCERT_NONE\b|\b_create_unverified_context\b"
+        )
+        tls_violations: list[str] = []
+        for py_file in py_files:
+            src = py_file.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=str(py_file))
+            rel = py_file.relative_to(pkg_dir)
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.keyword)
+                    and node.arg == "verify"
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is False
+                ):
+                    tls_violations.append(f"{rel}:{node.lineno}: verify=False")
+                elif isinstance(node, ast.Attribute) and node.attr in {
+                    "CERT_NONE",
+                    "_create_unverified_context",
+                }:
+                    tls_violations.append(f"{rel}:{node.lineno}: {node.attr}")
+                elif isinstance(node, ast.Name) and node.id in {
+                    "CERT_NONE",
+                    "_create_unverified_context",
+                }:
+                    tls_violations.append(f"{rel}:{node.lineno}: {node.id}")
+            for lineno, line in enumerate(src.splitlines(), 1):
+                code_part = line.split("#", 1)[0]
+                if forbidden_tls_re.search(code_part):
+                    tls_violations.append(f"{rel}:{lineno}: {code_part.strip()}")
+        assert not tls_violations, (
+            f"Forbidden TLS verification bypasses: {tls_violations}"
+        )
+
+        # 3. Zero external http(s) script/stylesheet/font/asset URLs in loctran/server/static/*
+        static_dir = pkg_dir / "server" / "static"
+        assert static_dir.is_dir()
+        text_exts = {".html", ".css", ".js", ".json", ".svg", ".webmanifest"}
+        url_re = re.compile(r"""https?://[^\s"'<>)\]`]+""")
+        allowed_static_urls = {
+            "http://www.w3.org/2000/svg",  # Standard W3C SVG XML namespace identifier
+            "https://ollama.com/download",  # User-clicked Ollama install help link in app.js
+        }
+        inspected_static = 0
+        unexpected_urls: list[str] = []
+        for asset in sorted(static_dir.rglob("*")):
+            if not asset.is_file() or asset.suffix.lower() not in text_exts:
+                continue
+            inspected_static += 1
+            text = asset.read_text(encoding="utf-8")
+            for match in url_re.findall(text):
+                cleaned = match.rstrip(".,;")
+                if cleaned not in allowed_static_urls:
+                    unexpected_urls.append(
+                        f"{asset.relative_to(static_dir)}: {cleaned}"
+                    )
+        assert inspected_static >= 5
+        assert not unexpected_urls, (
+            f"External URLs found in air-gapped static UI assets: {unexpected_urls}"
+        )

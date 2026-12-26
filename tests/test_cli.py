@@ -620,3 +620,95 @@ class TestCliEntry:
                 )
                 assert r_tm_c.exit_code == 0
                 assert (out_tr / expected_m_tr / "input_data.json").is_file()
+
+    def test_cli_convert_omits_nonpositive_reduction_and_shows_positive_reduction(
+        self, tmp_path
+    ):
+        from unittest.mock import patch
+
+        import pypdfium2 as pdfium
+        from click.testing import CliRunner
+        from PIL import Image as PILImage
+
+        from loctran.cli import cli_entry
+
+        runner = CliRunner()
+        out_dir = tmp_path / "cli_conv_out"
+
+        # 1. Tiny JPEG -> PDF where compressed_size > original_size: omits "(... reduction)"
+        tiny_jpg = tmp_path / "tiny_input.jpg"
+        tiny_im = PILImage.new("RGB", (16, 16), (90, 120, 150))
+        try:
+            tiny_im.save(str(tiny_jpg), "JPEG", quality=60)
+        finally:
+            tiny_im.close()
+
+        r_larger = runner.invoke(
+            cli_entry,
+            [
+                "convert",
+                str(tiny_jpg),
+                "--format",
+                "pdf",
+                "--size",
+                "1MB",
+                "--output",
+                str(out_dir),
+            ],
+        )
+        assert r_larger.exit_code == 0, r_larger.output
+        assert "Conversion complete:" in r_larger.output
+        assert "reduction" not in r_larger.output
+        assert "(-" not in r_larger.output
+
+        # 2. Equal compressed_size == original_size: omits "(... reduction)"
+        eq_stub = lambda src, dst, _sz: {  # noqa: E731
+            "output_path": dst,
+            "original_size": 40_960,
+            "compressed_size": 40_960,
+        }
+        with patch("loctran.cli._resolve_compress_file", return_value=eq_stub):
+            r_equal = runner.invoke(
+                cli_entry,
+                [
+                    "convert",
+                    str(tiny_jpg),
+                    "--format",
+                    "jpg",
+                    "--size",
+                    "10KB",
+                    "--output",
+                    str(out_dir),
+                ],
+            )
+        assert r_equal.exit_code == 0, r_equal.output
+        assert "Conversion complete:" in r_equal.output
+        assert "reduction" not in r_equal.output
+
+        # 3. Bloated PDF -> compressed PDF where compressed_size < original_size: includes positive "(XX.X% reduction)"
+        bloated_pdf = tmp_path / "bloated_input.pdf"
+        pdoc = pdfium.PdfDocument.new()
+        try:
+            pdoc.new_page(200, 200)
+            pdoc.save(str(bloated_pdf))
+        finally:
+            pdoc.close()
+        with open(bloated_pdf, "ab") as bf:
+            bf.write(b"\n%" + (b"0" * 40_000))
+
+        r_smaller = runner.invoke(
+            cli_entry,
+            [
+                "convert",
+                str(bloated_pdf),
+                "--format",
+                "pdf",
+                "--size",
+                "10KB",
+                "--output",
+                str(out_dir),
+            ],
+        )
+        assert r_smaller.exit_code == 0, r_smaller.output
+        assert "% reduction)" in r_smaller.output
+        assert "(-" not in r_smaller.output

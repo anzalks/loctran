@@ -1012,3 +1012,148 @@ class TestSotaQualityAndStreamingCompression:
             assert eff_dpi == pytest.approx(144.0)
         finally:
             rendered_im.close()
+
+    def test_indexed_flate_pdf_for_low_color_diagram_png(self, tmp_path):
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+        from PIL import ImageDraw
+
+        from loctran.server.compress import (
+            _build_indexed_flate_pdf,
+            _convert_image_to_pdf,
+            _encode_single_page_pdf,
+            _normalized_pdf_dpi,
+            merge_and_compress_files,
+        )
+
+        # Defensive invalid-DPI guard
+        probe_im = PILImage.new("RGB", (8, 8), (255, 255, 255))
+        try:
+            assert _build_indexed_flate_pdf(probe_im, 0.0) is None
+        finally:
+            probe_im.close()
+
+        # Build a sharp 6-color technical diagram PNG (<= 256 colors, flat fills)
+        diag_png = tmp_path / "diagram_spec.png"
+        diag_im = PILImage.new("RGB", (640, 480), (255, 255, 255))
+        try:
+            draw = ImageDraw.Draw(diag_im)
+            # Top dark-navy header bar (verifies upright top-to-bottom PDF placement)
+            draw.rectangle((0, 0, 639, 56), fill=(20, 35, 65))
+            # Diagram boxes and connectors
+            draw.rectangle(
+                (60, 110, 270, 230), fill=(110, 70, 210), outline=(40, 40, 40), width=3
+            )
+            draw.rectangle(
+                (370, 110, 580, 230), fill=(20, 145, 130), outline=(40, 40, 40), width=3
+            )
+            draw.rectangle(
+                (190, 300, 450, 410), fill=(235, 170, 40), outline=(40, 40, 40), width=3
+            )
+            for x in range(80, 580, 40):
+                draw.line((x, 250, x, 285), fill=(40, 40, 40), width=2)
+            assert diag_im.getcolors(maxcolors=256) is not None
+            diag_im.save(str(diag_png), "PNG", optimize=True)
+
+            base_dpi = _normalized_pdf_dpi(640, 480)
+            q95_ref = _encode_single_page_pdf(diag_im, base_dpi, 95)
+        finally:
+            diag_im.close()
+
+        out_pdf = tmp_path / "diagram_single.pdf"
+        res_single = _convert_image_to_pdf(
+            str(diag_png), str(out_pdf), target_size=500_000
+        )
+        assert res_single["target_met"] is True
+        raw_single = out_pdf.read_bytes()
+        assert b"/FlateDecode" in raw_single
+        assert b"/Indexed" in raw_single
+        assert out_pdf.stat().st_size < len(q95_ref)
+
+        merged_pdf = tmp_path / "diagram_merged.pdf"
+        res_merged = merge_and_compress_files(
+            [str(diag_png)], str(merged_pdf), target_size=500_000
+        )
+        assert res_merged["target_met"] is True
+        assert merged_pdf.stat().st_size < len(q95_ref)
+
+        for candidate_pdf in (out_pdf, merged_pdf):
+            doc = pdfium.PdfDocument(str(candidate_pdf))
+            try:
+                assert len(doc) == 1
+                w_pt, h_pt = doc[0].get_size()
+                assert max(w_pt, h_pt) <= 842.5
+                assert w_pt == pytest.approx(640.0, abs=1.0)
+                assert h_pt == pytest.approx(480.0, abs=1.0)
+                bmp = doc[0].render(scale=1.0)
+                pil_p = bmp.to_pil()
+                try:
+                    # Top header is dark navy, bottom background is white -> upright!
+                    top_r, top_g, top_b = pil_p.convert("RGB").getpixel((320, 20))
+                    bot_r, bot_g, bot_b = pil_p.convert("RGB").getpixel((320, 460))
+                    assert top_r < 50 and top_g < 65 and top_b < 95
+                    assert bot_r > 240 and bot_g > 240 and bot_b > 240
+                finally:
+                    pil_p.close()
+                    bmp.close()
+            finally:
+                doc.close()
+
+    def test_jpg_anti_inflation_guard_uses_q88_when_q95_bloats(self, tmp_path):
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import (
+            _convert_image_to_pdf,
+            _encode_single_page_pdf,
+            _normalized_pdf_dpi,
+            merge_and_compress_files,
+        )
+
+        # Save a detailed photo at lower JPEG quality (Q=50) so Q=95 PDF > 1.25x original
+        raw_photo = self._make_detailed_photo(tmp_path / "seed_photo.jpg", 640, 480)
+        low_q_jpg = tmp_path / "already_compressed.jpg"
+        with PILImage.open(raw_photo) as src_im:
+            rgb_im = src_im.convert("RGB")
+            try:
+                rgb_im.save(str(low_q_jpg), "JPEG", quality=50, optimize=True)
+            finally:
+                rgb_im.close()
+
+        orig_jpg_bytes = low_q_jpg.stat().st_size
+        with PILImage.open(low_q_jpg) as reloaded:
+            reloaded_rgb = reloaded.convert("RGB")
+            try:
+                base_dpi = _normalized_pdf_dpi(reloaded_rgb.width, reloaded_rgb.height)
+                q95_pdf = _encode_single_page_pdf(reloaded_rgb, base_dpi, 95)
+                q88_pdf = _encode_single_page_pdf(reloaded_rgb, base_dpi, 88)
+            finally:
+                reloaded_rgb.close()
+
+        assert len(q95_pdf) > orig_jpg_bytes * 1.25
+        assert len(q88_pdf) < len(q95_pdf)
+
+        generous_target = 2 * 1024 * 1024
+        out_single = tmp_path / "anti_inflate_single.pdf"
+        res_s = _convert_image_to_pdf(
+            str(low_q_jpg), str(out_single), target_size=generous_target
+        )
+        assert res_s["target_met"] is True
+        assert out_single.stat().st_size == len(q88_pdf)
+        assert out_single.stat().st_size < len(q95_pdf)
+
+        out_merged = tmp_path / "anti_inflate_merged.pdf"
+        res_m = merge_and_compress_files(
+            [str(low_q_jpg)], str(out_merged), target_size=generous_target
+        )
+        assert res_m["target_met"] is True
+        assert out_merged.stat().st_size < len(q95_pdf)
+
+        for candidate_pdf in (out_single, out_merged):
+            doc = pdfium.PdfDocument(str(candidate_pdf))
+            try:
+                assert len(doc) == 1
+                w_pt, h_pt = doc[0].get_size()
+                assert max(w_pt, h_pt) <= 842.5
+            finally:
+                doc.close()

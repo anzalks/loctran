@@ -451,10 +451,17 @@ def _run_convert(
         )
 
     actual_out = result.get("output_path", "")
-    orig_str = format_size(int(result.get("original_size", 0)))
-    comp_str = format_size(int(result.get("compressed_size", 0)))
+    orig_bytes = int(result.get("original_size", 0))
+    comp_bytes = int(result.get("compressed_size", 0))
+    orig_str = format_size(orig_bytes)
+    comp_str = format_size(comp_bytes)
+    reduction_suffix = ""
+    if orig_bytes > 0 and comp_bytes < orig_bytes:
+        pct = (1 - comp_bytes / orig_bytes) * 100
+        if round(pct, 1) > 0.0:
+            reduction_suffix = f" ({pct:.1f}% reduction)"
     click.secho(
-        f"Conversion complete: {actual_out} ({orig_str} -> {comp_str})",
+        f"Conversion complete: {actual_out} ({orig_str} -> {comp_str}){reduction_suffix}",
         fg="green",
     )
     return 0
