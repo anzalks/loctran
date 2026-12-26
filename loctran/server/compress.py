@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 import pypdfium2 as pdfium
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 
 logger = logging.getLogger(__name__)
 
-MAX_RENDER_PIXELS = 12_000_000
+MAX_RENDER_PIXELS = 16_000_000
+MAX_SINGLE_IMAGE_PIXELS = 20_000_000
 _MAX_PDF_PAGE_LONG_PT = 842.0
 _SUPPORTED_CONVERTER_EXTS = frozenset({".pdf", ".jpg", ".jpeg", ".png"})
 
@@ -287,19 +288,87 @@ def _render_page_rgb(pdf: Any, page_idx: int, dpi: int) -> tuple[Image.Image, fl
         _close_pil_if_owned(pil_img, bitmap)
 
 
+def _encode_jpeg_bytes(
+    im: Image.Image,
+    quality: int,
+    subsampling_override: int | None = None,
+) -> bytes:
+    """Encode *im* to JPEG bytes with 4:4:4 studio chroma (subsampling=0) at Q >= 88."""
+    save_kwargs: dict[str, Any] = {"quality": quality, "optimize": True}
+    if subsampling_override is not None:
+        save_kwargs["subsampling"] = subsampling_override
+    elif quality >= 88:
+        save_kwargs["subsampling"] = 0
+
+    prev_maxblock = ImageFile.MAXBLOCK
+    needed_block = min(100_000_000, max(prev_maxblock, im.width * im.height * 5))
+    buf = io.BytesIO()
+    try:
+        ImageFile.MAXBLOCK = needed_block
+        im.save(buf, "JPEG", **save_kwargs)
+        return buf.getvalue()
+    except OSError:
+        buf = io.BytesIO()
+        fallback_kwargs = dict(save_kwargs)
+        fallback_kwargs["optimize"] = False
+        im.save(buf, "JPEG", **fallback_kwargs)
+        return buf.getvalue()
+    finally:
+        ImageFile.MAXBLOCK = prev_maxblock
+
+
 def _encode_single_page_pdf(
-    rgb_img: Image.Image, eff_dpi: float, quality: int
+    rgb_img: Image.Image,
+    eff_dpi: float,
+    quality: int,
+    subsampling_override: int | None = None,
 ) -> bytes:
     """Single-pass DCT-encoded 1-page PDF bytes preserving physical page geometry."""
-    buf = io.BytesIO()
-    rgb_img.save(
-        buf,
-        "PDF",
-        resolution=eff_dpi,
-        quality=quality,
-        optimize=True,
+    save_kwargs: dict[str, Any] = {
+        "resolution": eff_dpi,
+        "quality": quality,
+        "optimize": True,
+    }
+    if subsampling_override is not None:
+        save_kwargs["subsampling"] = subsampling_override
+    elif quality >= 88:
+        save_kwargs["subsampling"] = 0
+
+    prev_maxblock = ImageFile.MAXBLOCK
+    needed_block = min(
+        100_000_000, max(prev_maxblock, rgb_img.width * rgb_img.height * 5)
     )
-    return buf.getvalue()
+    buf = io.BytesIO()
+    try:
+        ImageFile.MAXBLOCK = needed_block
+        rgb_img.save(buf, "PDF", **save_kwargs)
+        return buf.getvalue()
+    except OSError:
+        buf = io.BytesIO()
+        fallback_kwargs = dict(save_kwargs)
+        fallback_kwargs["optimize"] = False
+        rgb_img.save(buf, "PDF", **fallback_kwargs)
+        return buf.getvalue()
+    finally:
+        ImageFile.MAXBLOCK = prev_maxblock
+
+
+def _assemble_pdf_objects(objs: list[bytes]) -> bytes:
+    """Assemble numbered PDF 1.4 indirect objects with a standard xref table."""
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets: list[int] = []
+    for obj_num, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{obj_num} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
+    xref_pos = len(out)
+    n_total = len(objs) + 1
+    out += f"xref\n0 {n_total}\n0000000000 65535 f \n".encode("ascii")
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode("ascii")
+    out += (
+        f"trailer\n<< /Size {n_total} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+    ).encode("ascii")
+    return bytes(out)
 
 
 def _build_indexed_flate_pdf(rgb_img: Image.Image, eff_dpi: float) -> bytes | None:
@@ -341,21 +410,123 @@ def _build_indexed_flate_pdf(rgb_img: Image.Image, eff_dpi: float) -> bytes | No
         + content
         + b"\nendstream",
     ]
+    return _assemble_pdf_objects(objs)
 
-    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-    offsets: list[int] = []
-    for obj_num, body in enumerate(objs, 1):
-        offsets.append(len(out))
-        out += f"{obj_num} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
-    xref_pos = len(out)
-    n_total = len(objs) + 1
-    out += f"xref\n0 {n_total}\n0000000000 65535 f \n".encode("ascii")
-    for off in offsets:
-        out += f"{off:010d} 00000 n \n".encode("ascii")
-    out += (
-        f"trailer\n<< /Size {n_total} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
-    ).encode("ascii")
-    return bytes(out)
+
+def _build_rgb_flate_pdf(
+    rgb_img: Image.Image, eff_dpi: float, compress_level: int = 6
+) -> bytes | None:
+    """Build a 100% lossless /DeviceRGB /FlateDecode 1-page PDF for true-color PNGs."""
+    w, h = rgb_img.size
+    if w <= 0 or h <= 0 or eff_dpi <= 0:
+        return None
+    rgb = rgb_img if rgb_img.mode == "RGB" else rgb_img.convert("RGB")
+    owns_rgb = rgb is not rgb_img
+    try:
+        raw_z = zlib.compress(rgb.tobytes(), compress_level)
+    finally:
+        if owns_rgb:
+            _close_quietly(rgb)
+
+    pw = w * 72.0 / eff_dpi
+    ph = h * 72.0 / eff_dpi
+    content = f"q {pw:.4f} 0 0 {ph:.4f} 0 0 cm /Im0 Do Q".encode("ascii")
+
+    objs: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.4f} {ph:.4f}] "
+            f"/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+        ).encode("ascii"),
+        (
+            f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
+            f"/ColorSpace /DeviceRGB /BitsPerComponent 8 "
+            f"/Filter /FlateDecode /Length {len(raw_z)} >>\nstream\n"
+        ).encode("ascii")
+        + raw_z
+        + b"\nendstream",
+        f"<< /Length {len(content)} >>\nstream\n".encode("ascii")
+        + content
+        + b"\nendstream",
+    ]
+    return _assemble_pdf_objects(objs)
+
+
+def _build_lossless_png_pdf(rgb_img: Image.Image, eff_dpi: float) -> bytes | None:
+    """Build lossless Flate 1-page PDF (/Indexed for <=256 colors, /DeviceRGB otherwise)."""
+    if rgb_img.width <= 0 or rgb_img.height <= 0 or eff_dpi <= 0:
+        return None
+    if rgb_img.getcolors(maxcolors=256) is not None:
+        idx_pdf = _build_indexed_flate_pdf(rgb_img, eff_dpi)
+        if idx_pdf is not None:
+            return idx_pdf
+    return _build_rgb_flate_pdf(rgb_img, eff_dpi)
+
+
+def _build_raw_jpeg_pdf(
+    raw_jpeg: bytes, w: int, h: int, mode: str, eff_dpi: float
+) -> bytes | None:
+    """Wrap raw RGB or L JPEG bytes directly in a 1-page /Filter /DCTDecode PDF."""
+    if not raw_jpeg or w <= 0 or h <= 0 or eff_dpi <= 0 or mode not in ("RGB", "L"):
+        return None
+    color_space = "/DeviceGray" if mode == "L" else "/DeviceRGB"
+    pw = w * 72.0 / eff_dpi
+    ph = h * 72.0 / eff_dpi
+    content = f"q {pw:.4f} 0 0 {ph:.4f} 0 0 cm /Im0 Do Q".encode("ascii")
+
+    objs: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.4f} {ph:.4f}] "
+            f"/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+        ).encode("ascii"),
+        (
+            f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
+            f"/ColorSpace {color_space} /BitsPerComponent 8 "
+            f"/Filter /DCTDecode /Length {len(raw_jpeg)} >>\nstream\n"
+        ).encode("ascii")
+        + raw_jpeg
+        + b"\nendstream",
+        f"<< /Length {len(content)} >>\nstream\n".encode("ascii")
+        + content
+        + b"\nendstream",
+    ]
+    return _assemble_pdf_objects(objs)
+
+
+def _try_direct_jpeg_pdf(
+    input_file: Path,
+    max_pixels: int = MAX_SINGLE_IMAGE_PIXELS,
+) -> bytes | None:
+    """Directly wrap an upright RGB/L JPEG (<= *max_pixels*) into a verified 1-page PDF."""
+    try:
+        with Image.open(input_file) as raw_img:
+            if raw_img.format != "JPEG":
+                return None
+            if not _has_normal_exif_orientation(raw_img):
+                return None
+            if raw_img.mode not in ("RGB", "L"):
+                return None
+            w, h = raw_img.size
+            if w <= 0 or h <= 0 or (w * h) > max_pixels:
+                return None
+            mode = raw_img.mode
+        raw_jpeg = input_file.read_bytes()
+        eff_dpi = _normalized_pdf_dpi(w, h)
+        pdf_bytes = _build_raw_jpeg_pdf(raw_jpeg, w, h, mode, eff_dpi)
+        if pdf_bytes is None:
+            return None
+        probe_doc = pdfium.PdfDocument(pdf_bytes)
+        try:
+            if _is_real_pdfium_doc(probe_doc) and len(probe_doc) != 1:
+                return None
+        finally:
+            _close_quietly(probe_doc)
+        return pdf_bytes
+    except Exception:
+        return None
 
 
 def _initial_embedded_pdf_bytes(
@@ -365,20 +536,16 @@ def _initial_embedded_pdf_bytes(
     original_size: int,
     target_size: int | None = None,
 ) -> bytes:
-    """Choose optimal initial 1-page PDF embedding (lossless Flate for <=256-color PNG, Q88 anti-bloat for JPG)."""
+    """Choose optimal initial 1-page PDF embedding (lossless Flate for PNG, anti-bloat DCT for rotated/CMYK JPG)."""
+    if in_ext == ".png":
+        flate_bytes = _build_lossless_png_pdf(rgb_img, base_dpi)
+        if flate_bytes is not None:
+            return flate_bytes
+
     q95_bytes = _encode_single_page_pdf(rgb_img, base_dpi, 95)
     chosen = q95_bytes
 
-    if in_ext == ".png":
-        colors = rgb_img.getcolors(maxcolors=256)
-        if colors is not None:
-            total_px = max(1, rgb_img.width * rgb_img.height)
-            top4_px = sum(sorted((cnt for cnt, _c in colors), reverse=True)[:4])
-            if len(colors) <= 64 or (top4_px / float(total_px)) >= 0.35:
-                flate_bytes = _build_indexed_flate_pdf(rgb_img, base_dpi)
-                if flate_bytes is not None and len(flate_bytes) < len(chosen):
-                    chosen = flate_bytes
-    elif in_ext in (".jpg", ".jpeg") and original_size > 0:
+    if in_ext in (".jpg", ".jpeg") and original_size > 0:
         if len(q95_bytes) > original_size * 1.25 and (
             target_size is None or len(q95_bytes) <= target_size
         ):
@@ -420,6 +587,8 @@ def _stream_assemble_pdf_to_disk(
     dpi: int,
     quality: int,
     dst_path: Path,
+    page_comp_sizes: dict[int, int] | None = None,
+    subsampling_override: int | None = None,
 ) -> int:
     """Stream-assemble a compressed PDF 1 page at a time to *dst_path* (O(1) page RAM)."""
     dest_doc = pdfium.PdfDocument.new()
@@ -431,13 +600,22 @@ def _stream_assemble_pdf_to_disk(
 
             rgb_img, eff_dpi = _render_page_rgb(pdf, i, dpi)
             try:
-                rast_bytes = _encode_single_page_pdf(rgb_img, eff_dpi, quality)
+                rast_bytes = _encode_single_page_pdf(
+                    rgb_img,
+                    eff_dpi,
+                    quality,
+                    subsampling_override=subsampling_override,
+                )
             finally:
                 _close_quietly(rgb_img)
 
             if len(rast_bytes) >= lossless_sizes[i]:
+                if page_comp_sizes is not None:
+                    page_comp_sizes[i] = lossless_sizes[i]
                 dest_doc.import_pages(pdf, [i])
             else:
+                if page_comp_sizes is not None:
+                    page_comp_sizes[i] = len(rast_bytes)
                 one_rast = pdfium.PdfDocument(rast_bytes)
                 try:
                     dest_doc.import_pages(one_rast)
@@ -623,17 +801,28 @@ def compress_pdf_safe(
                 _extract_single_page_lossless_size(pdf, i) for i in range(n_pages)
             ]
             per_page_budget = target_size / max(1, n_pages)
-            vector_keep_limit = min(per_page_budget * 0.75, 48_000.0)
+            page_keep_cap = per_page_budget * 0.85
+            total_keep_cap = target_size * 0.75
 
-            raster_indices = [
-                i for i, sz in enumerate(lossless_sizes) if sz > vector_keep_limit
-            ]
+            kept_set: set[int] = set()
+            fixed_vector_bytes = 0
+            for idx in sorted(
+                range(n_pages), key=lambda p_idx: (lossless_sizes[p_idx], p_idx)
+            ):
+                if len(kept_set) >= n_pages - 1:
+                    break
+                sz = lossless_sizes[idx]
+                if sz <= page_keep_cap and (fixed_vector_bytes + sz) <= total_keep_cap:
+                    kept_set.add(idx)
+                    fixed_vector_bytes += sz
+                else:
+                    break
+
+            raster_indices = [i for i in range(n_pages) if i not in kept_set]
             if not raster_indices:
                 raster_indices = list(range(n_pages))
+                fixed_vector_bytes = 0
             raster_set = set(raster_indices)
-            fixed_vector_bytes = sum(
-                lossless_sizes[i] for i in range(n_pages) if i not in raster_set
-            )
 
             if len(raster_indices) <= 6:
                 sample_indices = list(raster_indices)
@@ -652,8 +841,8 @@ def compress_pdf_safe(
                 else (len(raster_indices) / float(max(1, len(sample_indices))))
             )
 
-            dpi_tiers = (216, 150, 108, 72)
-            q_min, q_max = 28, 92
+            dpi_tiers = (300, 240, 180, 144, 108, 72)
+            q_min, q_max = 28, 98
 
             for tier_idx, dpi in enumerate(dpi_tiers):
                 has_lower_tier = tier_idx < len(dpi_tiers) - 1
@@ -666,10 +855,10 @@ def compress_pdf_safe(
                     scale_factor,
                     fixed_vector_bytes,
                 )
-                if est_min > target_size * 1.12 and has_lower_tier:
+                if est_min > target_size * 1.15 and has_lower_tier:
                     continue
 
-                # Binary-search highest quality Q in [28..92] whose sampled projection fits
+                # Binary-search highest quality Q in [28..98] whose sampled projection fits
                 if est_min <= target_size:
                     est_max = _estimate_sample_pdf_size(
                         pdf,
@@ -704,9 +893,23 @@ def compress_pdf_safe(
                 else:
                     chosen_q = q_min
 
+                qmax_page_sizes: dict[int, int] = {}
+                record_qmax = (
+                    qmax_page_sizes
+                    if (dpi == dpi_tiers[0] and chosen_q == q_max)
+                    else None
+                )
+
                 # Stream-assemble full candidate PDF 1 page at a time to disk
                 actual_sz = _stream_assemble_pdf_to_disk(
-                    pdf, n_pages, raster_set, lossless_sizes, dpi, chosen_q, cand_tmp
+                    pdf,
+                    n_pages,
+                    raster_set,
+                    lossless_sizes,
+                    dpi,
+                    chosen_q,
+                    cand_tmp,
+                    page_comp_sizes=record_qmax,
                 )
                 if best_size is None or actual_sz < best_size:
                     best_size = actual_sz
@@ -720,62 +923,200 @@ def compress_pdf_safe(
                 if actual_sz <= target_size:
                     fit_found = True
                     shutil.copyfile(cand_tmp, fit_tmp)
-                    # Refine upward 1-2 steps on disk if >20% budget headroom remains at Q < 90
-                    for _step in range(2):
-                        if fit_sz >= target_size * 0.80 or fit_q >= 90:
-                            break
-                        next_q = min(q_max, max(fit_q + 5, (fit_q + q_max + 1) // 2))
-                        if next_q <= fit_q:
-                            break
-                        up_sz = _stream_assemble_pdf_to_disk(
-                            pdf,
-                            n_pages,
-                            raster_set,
-                            lossless_sizes,
-                            dpi,
-                            next_q,
-                            cand_tmp,
-                        )
-                        if up_sz <= target_size:
-                            fit_sz = up_sz
-                            fit_q = next_q
-                            shutil.copyfile(cand_tmp, fit_tmp)
-                        else:
-                            break
+                    # Refine upward via binary search on [fit_q + 1 .. q_max] (up to 3 disk probes)
+                    if fit_sz < target_size * 0.94 and fit_q < q_max:
+                        bs_lo = fit_q + 1
+                        bs_hi = q_max
+                        for probe_idx in range(3):
+                            if bs_lo > bs_hi or fit_sz >= target_size * 0.985:
+                                break
+                            if probe_idx == 0 and fit_sz < target_size * 0.65:
+                                mid_q = bs_hi
+                            else:
+                                mid_q = (bs_lo + bs_hi + 1) // 2
+                            rec_map = (
+                                qmax_page_sizes
+                                if (dpi == dpi_tiers[0] and mid_q == q_max)
+                                else None
+                            )
+                            up_sz = _stream_assemble_pdf_to_disk(
+                                pdf,
+                                n_pages,
+                                raster_set,
+                                lossless_sizes,
+                                dpi,
+                                mid_q,
+                                cand_tmp,
+                                page_comp_sizes=rec_map,
+                            )
+                            if best_size is None or up_sz < best_size:
+                                best_size = up_sz
+                                best_desc = f"{dpi} DPI, Q{mid_q}"
+                                shutil.copyfile(cand_tmp, best_tmp)
+                            if up_sz <= target_size:
+                                fit_sz = up_sz
+                                fit_q = mid_q
+                                shutil.copyfile(cand_tmp, fit_tmp)
+                                bs_lo = mid_q + 1
+                            else:
+                                bs_hi = mid_q - 1
                 else:
-                    # Slight overshoot: refine Q downward 1-2 steps on disk before dropping DPI
-                    cur_q = chosen_q
-                    cur_sz = actual_sz
-                    for _step in range(2):
-                        if cur_q <= q_min:
-                            break
-                        ratio = target_size / float(max(1, cur_sz))
-                        next_q = max(
-                            q_min, min(cur_q - 4, int(round(cur_q * (ratio**1.35))))
-                        )
+                    # Bracket [lo_q, hi_q] conservatively downward (-2, -4, -8, ...), then binary-search
+                    hi_q = chosen_q
+                    lo_q: int | None = None
+                    step = 2
+                    while hi_q > q_min:
+                        probe_q = max(q_min, hi_q - step)
                         down_sz = _stream_assemble_pdf_to_disk(
                             pdf,
                             n_pages,
                             raster_set,
                             lossless_sizes,
                             dpi,
-                            next_q,
+                            probe_q,
                             cand_tmp,
                         )
                         if best_size is None or down_sz < best_size:
                             best_size = down_sz
-                            best_desc = f"{dpi} DPI, Q{next_q}"
+                            best_desc = f"{dpi} DPI, Q{probe_q}"
                             shutil.copyfile(cand_tmp, best_tmp)
-                        cur_q = next_q
-                        cur_sz = down_sz
                         if down_sz <= target_size:
+                            lo_q = probe_q
                             fit_found = True
                             fit_sz = down_sz
-                            fit_q = next_q
+                            fit_q = probe_q
                             shutil.copyfile(cand_tmp, fit_tmp)
                             break
+                        hi_q = probe_q
+                        step *= 2
+
+                    if fit_found and lo_q is not None:
+                        bs_lo = lo_q + 1
+                        bs_hi = hi_q - 1
+                        for _bs_iter in range(3):
+                            if bs_lo > bs_hi or fit_sz >= target_size * 0.985:
+                                break
+                            mid_q = (bs_lo + bs_hi + 1) // 2
+                            mid_sz = _stream_assemble_pdf_to_disk(
+                                pdf,
+                                n_pages,
+                                raster_set,
+                                lossless_sizes,
+                                dpi,
+                                mid_q,
+                                cand_tmp,
+                            )
+                            if best_size is None or mid_sz < best_size:
+                                best_size = mid_sz
+                                best_desc = f"{dpi} DPI, Q{mid_q}"
+                                shutil.copyfile(cand_tmp, best_tmp)
+                            if mid_sz <= target_size:
+                                fit_sz = mid_sz
+                                fit_q = mid_q
+                                shutil.copyfile(cand_tmp, fit_tmp)
+                                bs_lo = mid_q + 1
+                            else:
+                                bs_hi = mid_q - 1
 
                 if fit_found:
+                    info_msg = f"Rebuilt at {dpi} DPI, Q{fit_q}"
+                    # Bridge the Q87 (4:2:0) <-> Q88 (4:4:4) chroma step with 4:2:2 (subsampling=1)
+                    if fit_q in (86, 87) and fit_sz < target_size * 0.90:
+                        c422_lo, c422_hi = 88, 95
+                        for _c_iter in range(2):
+                            if c422_lo > c422_hi or fit_sz >= target_size * 0.97:
+                                break
+                            c422_q = (c422_lo + c422_hi) // 2
+                            c422_sz = _stream_assemble_pdf_to_disk(
+                                pdf,
+                                n_pages,
+                                raster_set,
+                                lossless_sizes,
+                                dpi,
+                                c422_q,
+                                cand_tmp,
+                                subsampling_override=1,
+                            )
+                            if c422_sz <= target_size and c422_sz > fit_sz:
+                                fit_sz = c422_sz
+                                fit_q = c422_q
+                                info_msg = f"Rebuilt at {dpi} DPI, Q{fit_q} (4:2:2)"
+                                shutil.copyfile(cand_tmp, fit_tmp)
+                                c422_lo = c422_q + 1
+                            elif c422_sz <= target_size:
+                                c422_lo = c422_q + 1
+                            else:
+                                c422_hi = c422_q - 1
+
+                    # Greedy Lossless Page Promotion when archival 300 DPI, Q98 still leaves >8% headroom
+                    if (
+                        dpi == dpi_tiers[0]
+                        and fit_q == q_max
+                        and fit_sz < target_size * 0.92
+                        and raster_set
+                    ):
+                        for p_idx in raster_set:
+                            if p_idx not in qmax_page_sizes:
+                                rgb_p, eff_p = _render_page_rgb(pdf, p_idx, dpi)
+                                try:
+                                    rb = _encode_single_page_pdf(rgb_p, eff_p, fit_q)
+                                finally:
+                                    _close_quietly(rgb_p)
+                                qmax_page_sizes[p_idx] = min(
+                                    len(rb), lossless_sizes[p_idx]
+                                )
+
+                        candidates = sorted(
+                            (
+                                (lossless_sizes[i] - qmax_page_sizes[i], i)
+                                for i in raster_set
+                                if lossless_sizes[i] > qmax_page_sizes[i]
+                            ),
+                            key=lambda pair: (-pair[0], pair[1]),
+                        )
+                        ceiling_bytes = int(target_size * 0.99)
+                        current_total = fit_sz
+                        promoted: list[int] = []
+                        for delta, p_idx in candidates:
+                            headroom = ceiling_bytes - current_total
+                            if headroom <= 0:
+                                break
+                            if delta <= headroom:
+                                promoted.append(p_idx)
+                                current_total += delta
+
+                        if promoted:
+                            prom_raster = raster_set - set(promoted)
+                            prom_sz = _stream_assemble_pdf_to_disk(
+                                pdf,
+                                n_pages,
+                                prom_raster,
+                                lossless_sizes,
+                                dpi,
+                                fit_q,
+                                cand_tmp,
+                            )
+                            if prom_sz > target_size and len(promoted) > 1:
+                                promoted.pop()
+                                prom_raster = raster_set - set(promoted)
+                                prom_sz = _stream_assemble_pdf_to_disk(
+                                    pdf,
+                                    n_pages,
+                                    prom_raster,
+                                    lossless_sizes,
+                                    dpi,
+                                    fit_q,
+                                    cand_tmp,
+                                )
+                            if prom_sz <= target_size:
+                                fit_sz = prom_sz
+                                shutil.copyfile(cand_tmp, fit_tmp)
+                                lossless_cnt = n_pages - len(prom_raster)
+                                info_msg = (
+                                    f"Rebuilt at {dpi} DPI, Q{fit_q} "
+                                    f"({lossless_cnt}/{n_pages} pages lossless)"
+                                )
+
                     os.replace(fit_tmp, out_p)
                     return {
                         "original_size": original_size,
@@ -783,7 +1124,7 @@ def compress_pdf_safe(
                         "target_met": True,
                         "best_effort": False,
                         "output_path": str(output_path),
-                        "info": f"Rebuilt at {dpi} DPI, Q{fit_q}",
+                        "info": info_msg,
                     }
 
             # F6.4: if every attempt is >= original_size, return original unchanged
@@ -858,11 +1199,11 @@ def compress_image_to_size(
     in_ext = in_p.suffix.lower()
     out_ext = out_p.suffix.lower()
 
-    # F6.2: real PNG output with lossless -> adaptive palette (256/128) -> Lanczos scales
+    # F6.2: real PNG output with lossless -> 24-bit true-color scale search -> adaptive palette (256/128)
     if out_ext == ".png":
         with Image.open(in_p) as raw_img:
             normal_exif = _has_normal_exif_orientation(raw_img)
-            within_px = (raw_img.width * raw_img.height) <= MAX_RENDER_PIXELS
+            within_px = (raw_img.width * raw_img.height) <= MAX_SINGLE_IMAGE_PIXELS
             if (
                 in_ext == ".png"
                 and normal_exif
@@ -877,7 +1218,7 @@ def compress_image_to_size(
                     "best_effort": False,
                     "output_path": str(output_path),
                 }
-            png_src = _to_upright_png_source(raw_img, MAX_RENDER_PIXELS)
+            png_src = _to_upright_png_source(raw_img, MAX_SINGLE_IMAGE_PIXELS)
 
         try:
             lossless_bytes = _encode_png_bytes(png_src)
@@ -895,6 +1236,53 @@ def compress_image_to_size(
             best_size = len(lossless_bytes)
             orig_w, orig_h = png_src.size
 
+            # True-color 24-bit/32-bit Lanczos scale binary search in [0.72..0.98] (5 probes)
+            # before falling back to 256/128-color 8-bit palette quantization on >256-color photos
+            has_many_colors = png_src.getcolors(maxcolors=256) is None
+            if has_many_colors and orig_w >= 4 and orig_h >= 4:
+                s_lo, s_hi = 0.72, 0.98
+                w72 = max(1, int(round(orig_w * s_lo)))
+                h72 = max(1, int(round(orig_h * s_lo)))
+                im72 = png_src.resize((w72, h72), Image.Resampling.LANCZOS)
+                try:
+                    b72 = _encode_png_bytes(im72)
+                finally:
+                    _close_quietly(im72)
+                if len(b72) < best_size:
+                    best_size = len(b72)
+                    best_bytes = b72
+                if len(b72) <= target_size:
+                    tc_fit_bytes = b72
+                    all_up = True
+                    for step_idx in range(4):
+                        mid_s = (
+                            s_hi if (step_idx == 3 and all_up) else (s_lo + s_hi) / 2.0
+                        )
+                        mw = max(1, int(round(orig_w * mid_s)))
+                        mh = max(1, int(round(orig_h * mid_s)))
+                        mid_im = png_src.resize((mw, mh), Image.Resampling.LANCZOS)
+                        try:
+                            mid_b = _encode_png_bytes(mid_im)
+                        finally:
+                            _close_quietly(mid_im)
+                        if len(mid_b) < best_size:
+                            best_size = len(mid_b)
+                            best_bytes = mid_b
+                        if len(mid_b) <= target_size:
+                            tc_fit_bytes = mid_b
+                            s_lo = mid_s
+                        else:
+                            s_hi = mid_s
+                            all_up = False
+                    _write_bytes_atomic(out_p, tc_fit_bytes)
+                    return {
+                        "original_size": original_size,
+                        "compressed_size": len(tc_fit_bytes),
+                        "target_met": True,
+                        "best_effort": False,
+                        "output_path": str(output_path),
+                    }
+
             for scale in (1.0, 0.85, 0.70, 0.55):
                 if scale < 1.0:
                     nw = max(1, int(round(orig_w * scale)))
@@ -906,7 +1294,7 @@ def compress_image_to_size(
                     owns_scaled = False
 
                 try:
-                    if scale < 1.0:
+                    if scale < 1.0 and not (has_many_colors and scale > 0.72):
                         scaled_lossless = _encode_png_bytes(scaled_im)
                         if len(scaled_lossless) < best_size:
                             best_size = len(scaled_lossless)
@@ -973,7 +1361,7 @@ def compress_image_to_size(
     # JPEG path: lossless passthrough when already upright JPEG within budget & pixel cap
     with Image.open(in_p) as raw_img:
         normal_exif = _has_normal_exif_orientation(raw_img)
-        within_px = (raw_img.width * raw_img.height) <= MAX_RENDER_PIXELS
+        within_px = (raw_img.width * raw_img.height) <= MAX_SINGLE_IMAGE_PIXELS
         if (
             in_ext in (".jpg", ".jpeg")
             and normal_exif
@@ -988,31 +1376,26 @@ def compress_image_to_size(
                 "best_effort": False,
                 "output_path": str(output_path),
             }
-        rgb_img = _to_upright_rgb(raw_img, MAX_RENDER_PIXELS)
-
-    def _encode_jpg(im: Image.Image, q: int) -> bytes:
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=q, optimize=True)
-        return buf.getvalue()
+        rgb_img = _to_upright_rgb(raw_img, MAX_SINGLE_IMAGE_PIXELS)
 
     try:
-        q_min, q_max = 25, 95
-        b95 = _encode_jpg(rgb_img, q_max)
-        if len(b95) <= target_size:
-            _write_bytes_atomic(out_p, b95)
+        q_min, q_max = 25, 99
+        top_jpg = _encode_jpeg_bytes(rgb_img, q_max)
+        if len(top_jpg) <= target_size:
+            _write_bytes_atomic(out_p, top_jpg)
             return {
                 "original_size": original_size,
-                "compressed_size": len(b95),
+                "compressed_size": len(top_jpg),
                 "target_met": True,
                 "best_effort": False,
                 "output_path": str(output_path),
             }
 
-        best_bytes = b95
-        best_size = len(b95)
+        best_bytes = top_jpg
+        best_size = len(top_jpg)
         orig_w, orig_h = rgb_img.size
 
-        for scale in (1.0, 0.85, 0.70, 0.55, 0.40):
+        for scale in (1.0, 0.92, 0.85, 0.75, 0.65, 0.52, 0.40):
             if scale < 1.0:
                 nw = max(1, int(round(orig_w * scale)))
                 nh = max(1, int(round(orig_h * scale)))
@@ -1023,7 +1406,7 @@ def compress_image_to_size(
                 owns_scaled = False
 
             try:
-                min_b = _encode_jpg(scaled_img, q_min)
+                min_b = _encode_jpeg_bytes(scaled_img, q_min)
                 if len(min_b) < best_size:
                     best_size = len(min_b)
                     best_bytes = min_b
@@ -1031,7 +1414,7 @@ def compress_image_to_size(
                     continue
 
                 if scale < 1.0:
-                    max_b = _encode_jpg(scaled_img, q_max)
+                    max_b = _encode_jpeg_bytes(scaled_img, q_max)
                     if len(max_b) <= target_size:
                         _write_bytes_atomic(out_p, max_b)
                         return {
@@ -1043,15 +1426,32 @@ def compress_image_to_size(
                         }
 
                 fit_b = min_b
+                fit_q_jpg = q_min
                 lo, hi = q_min + 1, q_max - 1
                 while lo <= hi:
                     mid = (lo + hi) // 2
-                    cand = _encode_jpg(scaled_img, mid)
+                    cand = _encode_jpeg_bytes(scaled_img, mid)
                     if len(cand) <= target_size:
                         fit_b = cand
+                        fit_q_jpg = mid
                         lo = mid + 1
                     else:
                         hi = mid - 1
+
+                # Bridge Q87 (4:2:0) <-> Q88 (4:4:4) chroma jump via 4:2:2 (subsampling=1)
+                if fit_q_jpg in (85, 86, 87) and len(fit_b) < target_size * 0.92:
+                    lo422, hi422 = 88, 96
+                    while lo422 <= hi422:
+                        mid422 = (lo422 + hi422) // 2
+                        cand422 = _encode_jpeg_bytes(
+                            scaled_img, mid422, subsampling_override=1
+                        )
+                        if len(cand422) <= target_size:
+                            if len(cand422) > len(fit_b):
+                                fit_b = cand422
+                            lo422 = mid422 + 1
+                        else:
+                            hi422 = mid422 - 1
 
                 _write_bytes_atomic(out_p, fit_b)
                 return {
@@ -1176,34 +1576,45 @@ def _convert_image_to_pdf(
     output_path: str,
     target_size: int | None = None,
 ) -> dict[str, Any]:
-    """F6.1: Single-pass PDF embedding with normalized geometry & binary-searched Q."""
-    original_size = Path(input_path).stat().st_size
-    in_ext = Path(input_path).suffix.lower()
+    """F6.1: Direct/lossless PDF embedding first, then binary-searched 4:4:4/DCT quality."""
+    in_p = Path(input_path)
+    original_size = in_p.stat().st_size
+    in_ext = in_p.suffix.lower()
     out_p = Path(output_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
-    with Image.open(input_path) as raw_img:
-        rgb_img = _to_upright_rgb(raw_img, MAX_RENDER_PIXELS)
+    direct_jpeg_pdf: bytes | None = None
+    if in_ext in (".jpg", ".jpeg"):
+        direct_jpeg_pdf = _try_direct_jpeg_pdf(in_p, MAX_SINGLE_IMAGE_PIXELS)
+        if direct_jpeg_pdf is not None and (
+            target_size is None or len(direct_jpeg_pdf) <= target_size
+        ):
+            _write_bytes_atomic(out_p, direct_jpeg_pdf)
+            return {
+                "original_size": original_size,
+                "compressed_size": len(direct_jpeg_pdf),
+                "target_met": True,
+                "best_effort": False,
+                "output_path": str(output_path),
+            }
+
+    with Image.open(in_p) as raw_img:
+        rgb_img = _to_upright_rgb(raw_img, MAX_SINGLE_IMAGE_PIXELS)
 
     try:
         orig_w, orig_h = rgb_img.size
         base_dpi = _normalized_pdf_dpi(orig_w, orig_h)
 
         def _encode_pdf(im: Image.Image, scale: float, q: int) -> bytes:
-            buf = io.BytesIO()
-            im.save(
-                buf,
-                "PDF",
-                resolution=base_dpi * scale,
-                quality=q,
-                optimize=True,
-            )
-            return buf.getvalue()
+            return _encode_single_page_pdf(im, base_dpi * scale, q)
 
-        q_min, q_max = 28, 95
-        init_bytes = _initial_embedded_pdf_bytes(
-            rgb_img, base_dpi, in_ext, original_size, target_size
-        )
+        q_min, q_max = 28, 99
+        if direct_jpeg_pdf is not None:
+            init_bytes = direct_jpeg_pdf
+        else:
+            init_bytes = _initial_embedded_pdf_bytes(
+                rgb_img, base_dpi, in_ext, original_size, target_size
+            )
         init_size = len(init_bytes)
 
         if target_size is None or init_size <= target_size:
@@ -1218,7 +1629,7 @@ def _convert_image_to_pdf(
 
         best_bytes = init_bytes
         best_size = init_size
-        scales = (1.0, 0.85, 0.70, 0.55, 0.40)
+        scales = (1.0, 0.92, 0.85, 0.75, 0.65, 0.52, 0.40)
 
         for idx_s, scale in enumerate(scales):
             has_smaller_scale = idx_s < len(scales) - 1
@@ -1243,18 +1654,17 @@ def _convert_image_to_pdf(
                         continue
                     break
 
-                if scale < 1.0:
-                    top_bytes = _encode_pdf(scaled_img, scale, q_max)
-                    if len(top_bytes) <= target_size:
-                        _write_bytes_atomic(out_p, top_bytes)
-                        return {
-                            "original_size": original_size,
-                            "compressed_size": len(top_bytes),
-                            "target_met": True,
-                            "best_effort": False,
-                            "output_path": str(output_path),
-                            "info": f"Scale {scale}x, Q{q_max}",
-                        }
+                top_bytes = _encode_pdf(scaled_img, scale, q_max)
+                if len(top_bytes) <= target_size:
+                    _write_bytes_atomic(out_p, top_bytes)
+                    return {
+                        "original_size": original_size,
+                        "compressed_size": len(top_bytes),
+                        "target_met": True,
+                        "best_effort": False,
+                        "output_path": str(output_path),
+                        "info": f"Scale {scale}x, Q{q_max}",
+                    }
 
                 fit_q = q_min
                 fit_bytes = min_bytes
@@ -1269,6 +1679,25 @@ def _convert_image_to_pdf(
                     else:
                         hi = mid - 1
 
+                # Bridge Q87 (4:2:0) <-> Q88 (4:4:4) chroma jump via 4:2:2 (subsampling=1)
+                if fit_q in (85, 86, 87) and len(fit_bytes) < target_size * 0.92:
+                    lo422, hi422 = 88, 96
+                    while lo422 <= hi422:
+                        mid422 = (lo422 + hi422) // 2
+                        cand422 = _encode_single_page_pdf(
+                            scaled_img,
+                            base_dpi * scale,
+                            mid422,
+                            subsampling_override=1,
+                        )
+                        if len(cand422) <= target_size:
+                            if len(cand422) > len(fit_bytes):
+                                fit_q = mid422
+                                fit_bytes = cand422
+                            lo422 = mid422 + 1
+                        else:
+                            hi422 = mid422 - 1
+
                 _write_bytes_atomic(out_p, fit_bytes)
                 return {
                     "original_size": original_size,
@@ -1281,6 +1710,33 @@ def _convert_image_to_pdf(
             finally:
                 if owns_scaled:
                     _close_quietly(scaled_img)
+
+        # Sub-2.5KB micro-budget Flate fallback below JPEG header floor
+        if target_size < 2500:
+            for micro_scale in (0.25, 0.16, 0.08, 0.04):
+                mw = max(1, int(round(orig_w * micro_scale)))
+                mh = max(1, int(round(orig_h * micro_scale)))
+                micro_im = rgb_img.resize((mw, mh), Image.Resampling.BOX)
+                try:
+                    fl_b = _build_rgb_flate_pdf(
+                        micro_im, base_dpi * micro_scale, compress_level=9
+                    )
+                finally:
+                    _close_quietly(micro_im)
+                if fl_b is not None:
+                    if len(fl_b) < best_size:
+                        best_size = len(fl_b)
+                        best_bytes = fl_b
+                    if len(fl_b) <= target_size:
+                        _write_bytes_atomic(out_p, fl_b)
+                        return {
+                            "original_size": original_size,
+                            "compressed_size": len(fl_b),
+                            "target_met": True,
+                            "best_effort": False,
+                            "output_path": str(output_path),
+                            "info": f"Scale {micro_scale}x, Flate",
+                        }
 
         _write_bytes_atomic(out_p, best_bytes)
         return {
@@ -1356,16 +1812,24 @@ def merge_and_compress_files(
                 finally:
                     _close_quietly(src_pdf)
             else:
-                p_size = Path(p).stat().st_size
-                with Image.open(p) as raw_img:
-                    rgb = _to_upright_rgb(raw_img, MAX_RENDER_PIXELS)
-                try:
-                    base_dpi = _normalized_pdf_dpi(rgb.width, rgb.height)
-                    pdf_bytes = _initial_embedded_pdf_bytes(
-                        rgb, base_dpi, ext, p_size, target_size
-                    )
-                finally:
-                    _close_quietly(rgb)
+                p_path = Path(p)
+                p_size = p_path.stat().st_size
+                pdf_bytes: bytes | None = None
+                if ext in (".jpg", ".jpeg"):
+                    pdf_bytes = _try_direct_jpeg_pdf(p_path, MAX_SINGLE_IMAGE_PIXELS)
+                if pdf_bytes is None:
+                    with Image.open(p_path) as raw_img:
+                        rgb = _to_upright_rgb(raw_img, MAX_RENDER_PIXELS)
+                    try:
+                        base_dpi = _normalized_pdf_dpi(rgb.width, rgb.height)
+                        if ext == ".png":
+                            pdf_bytes = _build_lossless_png_pdf(rgb, base_dpi)
+                        if pdf_bytes is None:
+                            pdf_bytes = _initial_embedded_pdf_bytes(
+                                rgb, base_dpi, ext, p_size, target_size
+                            )
+                    finally:
+                        _close_quietly(rgb)
                 img_pdf = pdfium.PdfDocument(pdf_bytes)
                 try:
                     dest_pdf.import_pages(img_pdf)

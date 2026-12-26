@@ -23,7 +23,7 @@ loctran
 1. Select **Converter** on the landing screen (or switch to **Converter** in the top toolbar).
 2. Upload 1 to 50 `.pdf`, `.jpg`, `.jpeg`, or `.png` files up to 50 MB each and reorder queued items if needed.
 3. When 2 or more files are queued, leave **Merge files into one PDF** off (the default) to convert each file separately under its own byte budget, or switch **Merge files into one PDF** on to combine all queued PDFs and images in order into a single byte-budget-compressed PDF.
-4. Enter a target byte budget (`KB` or `MB`), pick the output format (`PDF`, `JPG`, or `PNG`), and optionally enter a custom **Output Name** (Loctran binary-searches up to `216 DPI` / `Q=95`, preserves compact vector text pages losslessly, normalizes photos to `<= 842 pt` page width, and streams one page at a time in `O(1)` page RAM).
+4. Enter a target byte ceiling (`KB` or `MB`), pick the output format (`PDF`, `JPG`, or `PNG`), and optionally enter a custom **Output Name** (Loctran tries lossless passthrough, zero-reencode `/DCTDecode` JPEG-to-PDF, and lossless `/FlateDecode` PNG-to-PDF first, then binary-searches `300..72 DPI` up to `Q=98-99` with `4:4:4` chroma at `Q >= 88`, greedy lossless page promotion, and `< 100 MB` `O(1)`-page-RAM streaming).
 5. Click the primary start button to download the converted file, `<base>_converted_batch.zip` (for separate multi-file batches), `<base>_merged.pdf` (when merged), or `<stem>_compressed_pages.zip` (when exporting a multi-page PDF to images).
 
 ## Translate from the CLI

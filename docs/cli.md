@@ -111,7 +111,7 @@ loctran translate intro.pdf figure1.png notes.txt --lang English --merge --name 
 
 ## `loctran convert`
 
-Compresses PDFs and images to maximum visual quality within a target byte budget (preserving compact vector PDF pages losslessly, binary-searching DPI up to `216 DPI` and JPEG quality up to `Q=95`, normalizing embedded images to `<= 842 pt` A4/Letter geometry, and streaming one page at a time in `O(1)` page RAM), converts between `PDF`, `JPG`, and `PNG`, and optionally merges multiple inputs without Ghostscript.
+Compresses PDFs and images to maximum visual fidelity under a strict byte ceiling (`<= --size`, trying lossless passthrough, zero-reencode `/DCTDecode` JPEG-to-PDF, and lossless `/FlateDecode` RGB/Indexed PNG-to-PDF first, preserving vector pages with greedy lossless page promotion, binary-searching `300..72 DPI` up to `Q=98-99` with `4:4:4` chroma at `Q >= 88`, searching 24-bit true-color PNG scales before 8-bit palettes, and streaming one page at a time under `< 100 MB` `O(1)` page RAM), converts between `PDF`, `JPG`, and `PNG`, and optionally merges multiple inputs without Ghostscript.
 
 ```text
 loctran convert [OPTIONS] INPUT_PATHS...
@@ -125,7 +125,7 @@ loctran convert [OPTIONS] INPUT_PATHS...
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--size TEXT` | String | `1MB` | Target maximum byte budget (for example `500KB`, `1.5MB`, or `10MB`). Applies per file in default separate mode, or to the combined output file when `--merge` is passed. |
+| `--size TEXT` | String | `1MB` | Strict upper byte ceiling (for example `500KB`, `1.5MB`, or `10MB`). Maximizes visual quality up to `--size` per file in default separate mode, or across the combined output file when `--merge` is passed. |
 | `--format [pdf\|jpg\|png]` | Choice | `pdf` | Output format (case-insensitive). Multi-page PDFs exported to `jpg` or `png` produce `<stem>_compressed_pages.zip`. |
 | `--merge` | Flag | Off | Imports all resolved PDFs and EXIF-upright images in argument order into one combined document (`<base>_merged.<ext>`, or `<custom_name>.<ext>` when `--name` is set) compressed toward `--size`. |
 | `--name TEXT`, `-n TEXT` | String | Smart auto-stem | Custom base name for the saved output file or batch `.zip` archive (omits automatic `_compressed`, `_merged`, or `_converted_batch` suffixes when set). Numbered multi-file series (`invoice_01.pdf` + `invoice_02.pdf`) automatically default to `invoice_merged` or `invoice_converted_batch`. Existing files or archives on disk never overwrite and increment to `_2`, `_3`, and so on. |

@@ -1104,56 +1104,386 @@ class TestSotaQualityAndStreamingCompression:
         from PIL import Image as PILImage
 
         from loctran.server.compress import (
+            _build_raw_jpeg_pdf,
             _convert_image_to_pdf,
             _encode_single_page_pdf,
             _normalized_pdf_dpi,
+            _try_direct_jpeg_pdf,
             merge_and_compress_files,
         )
 
-        # Save a detailed photo at lower JPEG quality (Q=50) so Q=95 PDF > 1.25x original
+        assert _build_raw_jpeg_pdf(b"", 10, 10, "RGB", 72.0) is None
+        assert _build_raw_jpeg_pdf(b"\xff\xd8\xff\xd9", 10, 10, "CMYK", 72.0) is None
+
+        # 1. Upright lower-Q RGB & grayscale JPEGs wrap directly in /Filter /DCTDecode
+        # with zero re-encoding loss and zero Q=95 bloat
         raw_photo = self._make_detailed_photo(tmp_path / "seed_photo.jpg", 640, 480)
         low_q_jpg = tmp_path / "already_compressed.jpg"
+        gray_jpg = tmp_path / "already_compressed_gray.jpg"
         with PILImage.open(raw_photo) as src_im:
             rgb_im = src_im.convert("RGB")
+            gray_im = src_im.convert("L")
             try:
                 rgb_im.save(str(low_q_jpg), "JPEG", quality=50, optimize=True)
+                gray_im.save(str(gray_jpg), "JPEG", quality=55, optimize=True)
             finally:
                 rgb_im.close()
+                gray_im.close()
 
         orig_jpg_bytes = low_q_jpg.stat().st_size
+        raw_jpg_stream = low_q_jpg.read_bytes()
         with PILImage.open(low_q_jpg) as reloaded:
             reloaded_rgb = reloaded.convert("RGB")
             try:
                 base_dpi = _normalized_pdf_dpi(reloaded_rgb.width, reloaded_rgb.height)
                 q95_pdf = _encode_single_page_pdf(reloaded_rgb, base_dpi, 95)
-                q88_pdf = _encode_single_page_pdf(reloaded_rgb, base_dpi, 88)
             finally:
                 reloaded_rgb.close()
 
         assert len(q95_pdf) > orig_jpg_bytes * 1.25
-        assert len(q88_pdf) < len(q95_pdf)
 
         generous_target = 2 * 1024 * 1024
-        out_single = tmp_path / "anti_inflate_single.pdf"
+        out_single = tmp_path / "direct_dct_single.pdf"
         res_s = _convert_image_to_pdf(
             str(low_q_jpg), str(out_single), target_size=generous_target
         )
         assert res_s["target_met"] is True
-        assert out_single.stat().st_size == len(q88_pdf)
+        single_bytes = out_single.read_bytes()
+        assert b"/Filter /DCTDecode" in single_bytes
+        assert raw_jpg_stream in single_bytes
+        assert out_single.stat().st_size < orig_jpg_bytes + 1024
         assert out_single.stat().st_size < len(q95_pdf)
 
-        out_merged = tmp_path / "anti_inflate_merged.pdf"
+        out_gray = tmp_path / "direct_dct_gray.pdf"
+        res_g = _convert_image_to_pdf(
+            str(gray_jpg), str(out_gray), target_size=generous_target
+        )
+        assert res_g["target_met"] is True
+        gray_pdf_bytes = out_gray.read_bytes()
+        assert b"/ColorSpace /DeviceGray" in gray_pdf_bytes
+        assert gray_jpg.read_bytes() in gray_pdf_bytes
+
+        out_merged = tmp_path / "direct_dct_merged.pdf"
         res_m = merge_and_compress_files(
             [str(low_q_jpg)], str(out_merged), target_size=generous_target
         )
         assert res_m["target_met"] is True
+        assert out_merged.stat().st_size < orig_jpg_bytes + 2048
         assert out_merged.stat().st_size < len(q95_pdf)
 
-        for candidate_pdf in (out_single, out_merged):
+        # 2. EXIF-rotated JPEG (Orientation=6) bypasses direct raw wrap and triggers
+        # Pillow upright transpose + Q=88 vs Q=95 anti-inflation guard
+        rotated_jpg = tmp_path / "rotated_exif6.jpg"
+        with PILImage.open(low_q_jpg) as base_im:
+            exif = base_im.getexif()
+            exif[274] = 6  # 90 deg CW orientation tag
+            base_im.save(
+                str(rotated_jpg), "JPEG", quality=50, optimize=True, exif=exif.tobytes()
+            )
+
+        assert _try_direct_jpeg_pdf(rotated_jpg) is None
+        rot_orig_bytes = rotated_jpg.stat().st_size
+        with PILImage.open(rotated_jpg) as rot_raw:
+            from PIL import ImageOps
+
+            upright_rot = ImageOps.exif_transpose(rot_raw).convert("RGB")
+            try:
+                rot_dpi = _normalized_pdf_dpi(upright_rot.width, upright_rot.height)
+                rot_q95 = _encode_single_page_pdf(upright_rot, rot_dpi, 95)
+                rot_q88 = _encode_single_page_pdf(upright_rot, rot_dpi, 88)
+            finally:
+                upright_rot.close()
+
+        assert len(rot_q95) > rot_orig_bytes * 1.25
+        assert len(rot_q88) < len(rot_q95)
+
+        out_rot_pdf = tmp_path / "rotated_anti_inflate.pdf"
+        res_rot = _convert_image_to_pdf(
+            str(rotated_jpg), str(out_rot_pdf), target_size=generous_target
+        )
+        assert res_rot["target_met"] is True
+        assert out_rot_pdf.stat().st_size == len(rot_q88)
+        assert out_rot_pdf.stat().st_size < len(rot_q95)
+
+        for candidate_pdf, expected_landscape in (
+            (out_single, True),
+            (out_gray, True),
+            (out_merged, True),
+            (out_rot_pdf, False),
+        ):
             doc = pdfium.PdfDocument(str(candidate_pdf))
             try:
                 assert len(doc) == 1
                 w_pt, h_pt = doc[0].get_size()
                 assert max(w_pt, h_pt) <= 842.5
+                assert (w_pt > h_pt) is expected_landscape
             finally:
                 doc.close()
+
+    def test_quality_first_hard_ceiling_utilization_and_lossless_paths(self, tmp_path):
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import (
+            _build_rgb_flate_pdf,
+            _convert_image_to_pdf,
+            _encode_jpeg_bytes,
+            _encode_single_page_pdf,
+            compress_image_to_size,
+            compress_pdf_safe,
+            merge_and_compress_files,
+        )
+
+        # 1. Studio 4:4:4 chroma (subsampling=0 -> 0x11) at Q >= 88 vs 4:2:0 (0x22) at Q < 88
+        def _jpeg_luma_sampling_factor(jpg_data: bytes) -> int:
+            idx = 2
+            while idx + 4 < len(jpg_data):
+                if jpg_data[idx] != 0xFF:
+                    idx += 1
+                    continue
+                marker = jpg_data[idx + 1]
+                if marker in (0xC0, 0xC1, 0xC2):
+                    # SOF segment: [len_hi, len_lo, precision, h_hi, h_lo, w_hi, w_lo, ncomp, id1, samp1, ...]
+                    return jpg_data[idx + 11]
+                if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7):
+                    idx += 2
+                else:
+                    seg_len = (jpg_data[idx + 2] << 8) | jpg_data[idx + 3]
+                    idx += 2 + seg_len
+            raise AssertionError("No SOF marker found in JPEG stream")
+
+        chroma_probe = PILImage.new("RGB", (64, 64), (200, 40, 90))
+        try:
+            assert _build_rgb_flate_pdf(chroma_probe, 0.0) is None
+            jpg_q92 = _encode_jpeg_bytes(chroma_probe, 92)
+            jpg_q80 = _encode_jpeg_bytes(chroma_probe, 80)
+            assert _jpeg_luma_sampling_factor(jpg_q92) == 0x11  # 1x1 = 4:4:4
+            assert _jpeg_luma_sampling_factor(jpg_q80) == 0x22  # 2x2 = 4:2:0
+        finally:
+            chroma_probe.close()
+
+        # Helper: deterministic >256-color rich RGB image with smooth gradients + fine detail
+        def _make_rich_rgb_image(w: int, h: int, seed_shift: int = 0) -> PILImage.Image:
+            buf = bytearray(w * h * 3)
+            pos = 0
+            for y in range(h):
+                ym = (y * 7 + seed_shift) & 255
+                for x in range(w):
+                    noise = ((x * 131 + y * 97 + seed_shift * 53) ^ (x * y)) & 63
+                    buf[pos] = ((x * 255) // max(1, w) ^ noise) & 255
+                    buf[pos + 1] = ((y * 255) // max(1, h) ^ (noise >> 1)) & 255
+                    buf[pos + 2] = ((ym + x // 2) ^ noise) & 255
+                    pos += 3
+            return PILImage.frombytes("RGB", (w, h), bytes(buf))
+
+        # 2. Lossless /DeviceRGB /FlateDecode PNG-to-PDF (>256 colors) when within budget
+        rich_png = tmp_path / "truecolor_chart.png"
+        rich_im = _make_rich_rgb_image(360, 260, seed_shift=3)
+        try:
+            assert rich_im.getcolors(maxcolors=256) is None
+            rich_im.save(str(rich_png), "PNG", compress_level=6)
+        finally:
+            rich_im.close()
+
+        rgb_flate_pdf = tmp_path / "truecolor_lossless.pdf"
+        res_flate = _convert_image_to_pdf(
+            str(rich_png), str(rgb_flate_pdf), target_size=2 * 1024 * 1024
+        )
+        assert res_flate["target_met"] is True
+        raw_rgb_pdf = rgb_flate_pdf.read_bytes()
+        assert b"/ColorSpace /DeviceRGB" in raw_rgb_pdf
+        assert b"/Filter /FlateDecode" in raw_rgb_pdf
+        assert b"/DCTDecode" not in raw_rgb_pdf
+
+        merged_flate_pdf = tmp_path / "truecolor_merged.pdf"
+        res_m_flate = merge_and_compress_files(
+            [str(rich_png)], str(merged_flate_pdf), target_size=2 * 1024 * 1024
+        )
+        assert res_m_flate["target_met"] is True
+        assert merged_flate_pdf.stat().st_size <= 2 * 1024 * 1024
+
+        # 3. True-color 24-bit scale search (0.72x..0.98x) before 8-bit palette on >256-color PNG
+        photo_png = tmp_path / "photo_truecolor.png"
+        photo_im = _make_rich_rgb_image(520, 400, seed_shift=11)
+        try:
+            photo_im.save(str(photo_png), "PNG", compress_level=6)
+        finally:
+            photo_im.close()
+
+        orig_png_sz = photo_png.stat().st_size
+        png_ceiling = int(orig_png_sz * 0.76)
+        scaled_tc_png = tmp_path / "photo_truecolor_scaled.png"
+        res_tc = compress_image_to_size(
+            str(photo_png), str(scaled_tc_png), target_size=png_ceiling
+        )
+        assert res_tc["target_met"] is True
+        tc_sz = scaled_tc_png.stat().st_size
+        assert tc_sz <= png_ceiling
+        assert tc_sz >= int(png_ceiling * 0.85)
+        with PILImage.open(scaled_tc_png) as out_tc_im:
+            assert out_tc_im.mode == "RGB"  # 24-bit preserved, NOT 8-bit 'P' palette!
+            assert out_tc_im.getcolors(maxcolors=256) is None
+
+        # 4. Multi-page PDF hard-ceiling utilization: greedy lossless page promotion &
+        # bracketed on-disk binary search (never drops to ~40% of ceiling!)
+        five_page_pdf = tmp_path / "five_page_flate.pdf"
+        page_flate_sizes: list[int] = []
+        page_q98_sizes: list[int] = []
+        src_doc = pdfium.PdfDocument.new()
+        try:
+            for p_i in range(5):
+                p_im = _make_rich_rgb_image(720, 540, seed_shift=20 + p_i * 17)
+                try:
+                    # 300 DPI -> 172.8 x 129.6 pt page so 300 DPI render is 720x540 (fast!)
+                    p_flate = _build_rgb_flate_pdf(p_im, 300.0, compress_level=1)
+                    assert p_flate is not None
+                    p_q98 = _encode_single_page_pdf(p_im, 300.0, 98)
+                    page_flate_sizes.append(len(p_flate))
+                    page_q98_sizes.append(len(p_q98))
+                    one_p = pdfium.PdfDocument(p_flate)
+                    try:
+                        src_doc.import_pages(one_p)
+                    finally:
+                        one_p.close()
+                finally:
+                    p_im.close()
+            src_doc.save(str(five_page_pdf))
+        finally:
+            src_doc.close()
+
+        avg_flate = sum(page_flate_sizes) / 5.0
+        avg_q98 = sum(page_q98_sizes) / 5.0
+        assert avg_flate > avg_q98 * 1.4
+
+        # 4a. Greedy Lossless Page Promotion when 300 DPI, Q98 leaves >8% headroom
+        promo_ceiling = int(sum(page_q98_sizes) + 2.45 * (avg_flate - avg_q98))
+        assert five_page_pdf.stat().st_size > promo_ceiling
+        out_promo = tmp_path / "five_page_promoted.pdf"
+        res_promo = compress_pdf_safe(
+            str(five_page_pdf), str(out_promo), target_size=promo_ceiling
+        )
+        assert res_promo["target_met"] is True
+        assert out_promo.stat().st_size <= promo_ceiling
+        assert out_promo.stat().st_size >= int(promo_ceiling * 0.86)
+        assert "pages lossless)" in res_promo.get("info", "")
+
+        # 4b. Bracketed on-disk binary search when 300 DPI, Q98 exceeds ceiling:
+        # packs tightly into 88..100% of ceiling instead of dropping by >50%
+        bracket_ceiling = int(sum(page_q98_sizes) * 0.55)
+        out_bracket = tmp_path / "five_page_bracketed.pdf"
+        res_bracket = compress_pdf_safe(
+            str(five_page_pdf), str(out_bracket), target_size=bracket_ceiling
+        )
+        assert res_bracket["target_met"] is True
+        assert out_bracket.stat().st_size <= bracket_ceiling
+        assert out_bracket.stat().st_size >= int(bracket_ceiling * 0.88)
+
+        # 5. Estimator under-shoot / over-shoot & 4:2:2 chroma bridge in compress_pdf_safe:
+        # exercises downward on-disk bracketing + binary search, upward refinement, and 4:2:2 bridge
+        with patch(
+            "loctran.server.compress._estimate_sample_pdf_size",
+            return_value=int(bracket_ceiling * 0.70),
+        ):
+            out_down = tmp_path / "five_page_down_bracket.pdf"
+            res_down = compress_pdf_safe(
+                str(five_page_pdf), str(out_down), target_size=bracket_ceiling
+            )
+        assert res_down["target_met"] is True
+        assert out_down.stat().st_size <= bracket_ceiling
+        assert out_down.stat().st_size >= int(bracket_ceiling * 0.88)
+
+        up_target = int(sum(page_q98_sizes) * 0.95)
+        with patch(
+            "loctran.server.compress._estimate_sample_pdf_size",
+            side_effect=lambda *_a: 1000 if _a[3] <= 40 else up_target * 2,
+        ):
+            out_up = tmp_path / "five_page_up_refine.pdf"
+            res_up = compress_pdf_safe(
+                str(five_page_pdf), str(out_up), target_size=up_target
+            )
+        assert res_up["target_met"] is True
+        assert out_up.stat().st_size <= up_target
+
+        # 4:2:2 PDF chroma bridge when fit_q == 87 and fit_sz < 0.90 * target_size
+        from loctran.server.compress import _stream_assemble_pdf_to_disk
+
+        out_q87_probe = tmp_path / "q87_probe.pdf"
+        fdoc = pdfium.PdfDocument(str(five_page_pdf))
+        try:
+            q87_disk_sz = _stream_assemble_pdf_to_disk(
+                fdoc, 5, {0, 1, 2, 3, 4}, page_flate_sizes, 300, 87, out_q87_probe
+            )
+        finally:
+            fdoc.close()
+        bridge_pdf_target = int(q87_disk_sz / 0.84)
+        if bridge_pdf_target < five_page_pdf.stat().st_size:
+            with patch(
+                "loctran.server.compress._estimate_sample_pdf_size",
+                side_effect=lambda *_a: (
+                    int(bridge_pdf_target * 0.96)
+                    if _a[3] <= 87
+                    else bridge_pdf_target * 2
+                ),
+            ):
+                out_422_pdf = tmp_path / "five_page_422_bridge.pdf"
+                res_422 = compress_pdf_safe(
+                    str(five_page_pdf),
+                    str(out_422_pdf),
+                    target_size=bridge_pdf_target,
+                )
+            assert res_422["target_met"] is True
+            assert out_422_pdf.stat().st_size <= bridge_pdf_target
+
+        # 6. Tight-budget JPG->PDF (direct_jpeg_pdf > target_size + 4:2:2 bridge + micro-budget Flate),
+        # 4:2:2 JPG->JPG chroma bridge, and merge_and_compress_files -> compress_pdf_safe path
+        hi_jpg = tmp_path / "high_detail.jpg"
+        bridge_im = _make_rich_rgb_image(540, 420, seed_shift=77)
+        try:
+            bridge_im.save(str(hi_jpg), "JPEG", quality=98, subsampling=0)
+            q87_jpg = _encode_jpeg_bytes(bridge_im, 87)
+            q88_jpg = _encode_jpeg_bytes(bridge_im, 88)
+            q87_pdf = _encode_single_page_pdf(bridge_im, 72.0, 87)
+            q88_pdf = _encode_single_page_pdf(bridge_im, 72.0, 88)
+        finally:
+            bridge_im.close()
+
+        if len(q88_jpg) > int(len(q87_jpg) * 1.12):
+            bridge_jpg_budget = min(len(q88_jpg) - 1, int(len(q87_jpg) * 1.12))
+            if bridge_jpg_budget > len(q87_jpg):
+                out_b_jpg = tmp_path / "bridged_422.jpg"
+                res_bj = compress_image_to_size(
+                    str(hi_jpg), str(out_b_jpg), target_size=bridge_jpg_budget
+                )
+                assert res_bj["target_met"] is True
+                assert out_b_jpg.stat().st_size <= bridge_jpg_budget
+
+        pdf_tight_budget = (
+            min(len(q88_pdf) - 1, int(len(q87_pdf) * 1.12))
+            if len(q88_pdf) > int(len(q87_pdf) * 1.12)
+            else int(hi_jpg.stat().st_size * 0.45)
+        )
+        out_tight_pdf = tmp_path / "tight_jpg_to_pdf.pdf"
+        res_tp = _convert_image_to_pdf(
+            str(hi_jpg), str(out_tight_pdf), target_size=pdf_tight_budget
+        )
+        assert res_tp["target_met"] is True
+        assert out_tight_pdf.stat().st_size <= pdf_tight_budget
+
+        out_micro_pdf = tmp_path / "micro_budget.pdf"
+        res_micro = _convert_image_to_pdf(
+            str(hi_jpg), str(out_micro_pdf), target_size=1800
+        )
+        assert res_micro["target_met"] is True
+        assert out_micro_pdf.stat().st_size <= 1800
+        assert "Flate" in res_micro.get("info", "")
+
+        merged_over_budget = tmp_path / "merged_compressed_ceiling.pdf"
+        merge_budget = int((rich_png.stat().st_size + photo_png.stat().st_size) * 0.45)
+        res_mc = merge_and_compress_files(
+            [str(rich_png), str(photo_png)],
+            str(merged_over_budget),
+            target_size=merge_budget,
+        )
+        assert res_mc["target_met"] is True
+        assert res_mc["merged_count"] == 2
+        assert merged_over_budget.stat().st_size <= merge_budget
