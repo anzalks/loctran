@@ -857,6 +857,192 @@ body {
     color: var(--danger);
 }
 
+/* --- Multi-File Queue (2 to 50 files) --- */
+.file-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.ghost-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: var(--radius-xs);
+    border: var(--hairline) solid var(--accent-border);
+    background: transparent;
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 550;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ghost-btn:hover {
+    background: var(--accent-subtle);
+    border-color: var(--accent);
+}
+
+.ghost-btn:focus-visible,
+.clear-file-btn:focus-visible,
+.queue-icon-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2.5px var(--focus-ring);
+}
+
+.upload-zone.has-queue {
+    cursor: default;
+    padding: 10px 12px 8px;
+}
+
+.upload-zone.has-queue:hover {
+    background: var(--surface);
+    border-color: var(--accent-border);
+}
+
+:root[data-theme="dark"] .upload-zone.has-queue:hover {
+    background: var(--surface-elevated);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .upload-zone.has-queue:hover {
+        background: var(--surface-elevated);
+    }
+}
+
+.upload-zone.has-queue.dragover {
+    background: var(--accent-subtle);
+    border-color: var(--accent);
+}
+
+.file-queue {
+    text-align: left;
+}
+
+.file-queue-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 2px 8px;
+    border-bottom: var(--hairline) solid var(--separator);
+}
+
+.queue-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg);
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--accent-subtle);
+    border: var(--hairline) solid var(--accent-border);
+    white-space: nowrap;
+}
+
+.file-queue-list {
+    list-style: none;
+    margin: 0;
+    padding: 4px 0 0;
+    max-height: 176px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.file-queue-item {
+    display: grid;
+    grid-template-columns: 20px auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 9px;
+    padding: 5px 2px;
+    min-height: 34px;
+}
+
+.file-queue-item + .file-queue-item {
+    border-top: var(--hairline) solid var(--separator);
+}
+
+.queue-index {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--fg-tertiary);
+    text-align: right;
+}
+
+.queue-badge {
+    font-size: 9.5px;
+    padding: 3px 6px;
+}
+
+.queue-name {
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 550;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.queue-size {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--fg-secondary);
+    white-space: nowrap;
+}
+
+.queue-item-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.queue-icon-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: var(--hairline) solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--fg-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.queue-icon-btn:hover:not(:disabled) {
+    background: var(--surface-secondary);
+    border-color: var(--separator);
+    color: var(--fg);
+}
+
+.queue-icon-btn:disabled {
+    opacity: 0.3;
+    cursor: default;
+}
+
+.queue-remove-btn:hover:not(:disabled) {
+    background: var(--danger-subtle);
+    border-color: var(--danger-border);
+    color: var(--danger);
+}
+
+.merge-group {
+    margin-bottom: 10px;
+    text-align: left;
+}
+
 /* --- macOS System Settings Grouped Form --- */
 .controls {
     display: grid;
@@ -1811,6 +1997,30 @@ body {
         padding-left: 0;
     }
 
+    .file-queue-bar {
+        flex-wrap: wrap;
+    }
+
+    .file-queue-item {
+        grid-template-columns: 18px auto minmax(0, 1fr) auto;
+        row-gap: 2px;
+    }
+
+    .queue-size {
+        grid-column: 3 / 4;
+        grid-row: 2;
+    }
+
+    .queue-item-actions {
+        grid-column: 4 / 5;
+        grid-row: 1 / 3;
+    }
+
+    .queue-icon-btn {
+        width: 44px;
+        height: 44px;
+    }
+
     /* >= 44px Touch Targets on Mobile */
     .btn-primary,
     .btn-secondary,
@@ -1818,6 +2028,7 @@ body {
     .control-group input[type="number"],
     .control-group input[type="text"],
     .clear-file-btn,
+    .ghost-btn,
     .error-btn,
     .setup-action-btn,
     .setup-install-all,

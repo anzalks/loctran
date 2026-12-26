@@ -385,8 +385,9 @@
                 <div id="upload-section" class="upload-section" style="display: none;">
 
                     <div class="upload-zone" id="drop-zone" role="button" tabindex="0"
-                        aria-label="Upload PDF, JPG, PNG, or TXT file">
-                        <input type="file" id="file-input" accept=".pdf,.jpg,.jpeg,.png,.txt" style="display: none;">
+                        aria-label="Upload PDF, JPG, PNG, or TXT files">
+                        <input type="file" id="file-input" accept=".pdf,.jpg,.jpeg,.png,.txt" multiple
+                            style="display: none;">
 
                         <!-- Empty Dropzone Prompt -->
                         <div id="drop-zone-prompt" class="drop-zone-prompt">
@@ -401,9 +402,10 @@
                                 </svg>
                             </div>
                             <div class="upload-copy">
-                                <div class="upload-text">Drop document here, or <span
-                                        class="upload-browse-link">Choose File…</span></div>
-                                <div class="upload-subtext">PDF, JPG, PNG, TXT &middot; Max 50 MB</div>
+                                <div class="upload-text">Drop documents here, or <span
+                                        class="upload-browse-link">Choose Files…</span></div>
+                                <div class="upload-subtext" id="upload-subtext">PDF, JPG, PNG, TXT &middot; Up to 50 files
+                                    &middot; 50 MB each</div>
                             </div>
                         </div>
 
@@ -414,14 +416,67 @@
                                 <p id="file-name" class="file-name" style="display: none;"></p>
                                 <span id="file-size" class="file-size"></span>
                             </div>
-                            <button type="button" id="clear-file-btn" class="clear-file-btn"
-                                aria-label="Remove selected file" title="Remove selected file">
-                                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                                    stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
-                                    <path d="M4 4l8 8M12 4l-8 8"></path>
-                                </svg>
-                                <span>Clear</span>
-                            </button>
+                            <div class="file-actions">
+                                <button type="button" id="add-more-files-btn" class="ghost-btn"
+                                    aria-label="Add more files" title="Add more files">
+                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                                        stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                                        <path d="M8 3.5v9M3.5 8h9"></path>
+                                    </svg>
+                                    <span>Add files</span>
+                                </button>
+                                <button type="button" id="clear-file-btn" class="clear-file-btn"
+                                    aria-label="Remove selected file" title="Remove selected file">
+                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                                        stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                                        <path d="M4 4l8 8M12 4l-8 8"></path>
+                                    </svg>
+                                    <span>Clear</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Multi-File Queue (2 to 50 files) -->
+                        <div id="file-queue" class="file-queue" style="display: none;">
+                            <div class="file-queue-bar">
+                                <span id="file-queue-count" class="queue-count" aria-live="polite"></span>
+                                <div class="file-actions">
+                                    <button type="button" id="queue-add-btn" class="ghost-btn"
+                                        aria-label="Add more files" title="Add more files">
+                                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none"
+                                            stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                                            aria-hidden="true">
+                                            <path d="M8 3.5v9M3.5 8h9"></path>
+                                        </svg>
+                                        <span>Add files</span>
+                                    </button>
+                                    <button type="button" id="queue-clear-btn" class="clear-file-btn"
+                                        aria-label="Remove all files" title="Remove all files">
+                                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none"
+                                            stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                                            aria-hidden="true">
+                                            <path d="M4 4l8 8M12 4l-8 8"></path>
+                                        </svg>
+                                        <span>Clear all</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <ol id="file-queue-list" class="file-queue-list" aria-label="Queued files in processing order"></ol>
+                        </div>
+                    </div>
+
+                    <!-- One-Click Merge Toggle (visible with 2+ files, off by default) -->
+                    <div id="merge-files-row" class="macos-group merge-group" style="display: none;">
+                        <div class="macos-row">
+                            <label class="macos-switch-label" for="merge-files-checkbox">
+                                <span class="macos-row-label">
+                                    <span id="merge-files-title" class="macos-label-title">Merge files into one
+                                        document</span>
+                                    <span id="merge-files-subtitle" class="macos-row-hint">Off: translate each file
+                                        separately &middot; On: combine in order into one continuous report</span>
+                                </span>
+                                <input type="checkbox" id="merge-files-checkbox" class="macos-switch" role="switch">
+                            </label>
                         </div>
                     </div>
 

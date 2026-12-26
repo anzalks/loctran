@@ -2170,3 +2170,491 @@ class TestBackendRegressions:
                     mock_run.assert_called_once()
         finally:
             srv.jobs.pop("plat-open", None)
+
+
+class TestBatchProcessAndConvertEndpoints:
+    def _stage_upload(self, srv_mod, name: str, content: bytes) -> Path:
+        import uuid
+
+        srv_mod.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        path = srv_mod.UPLOAD_DIR / f"{uuid.uuid4()}_{name}"
+        path.write_bytes(content)
+        return path
+
+    def test_batch_endpoints_validation_confinement_csrf_and_txt_guard(
+        self, client, tmp_path
+    ):
+        from loctran.server import server as srv
+
+        valid_up = self._stage_upload(srv, "ok.pdf", b"%PDF-1.4\n" + b"0" * 64)
+        outside = tmp_path / "outside_secret.pdf"
+        outside.write_bytes(b"%PDF-1.4\nsecret")
+        txt_up = self._stage_upload(srv, "notes.txt", b"Plain text notes")
+
+        # 1. Empty files -> 400; > 50 files -> 400
+        assert (
+            client.post(
+                "/process/batch",
+                json={"files": [], "lang": "French", "model": "translategemma:4b"},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/convert/batch",
+                json={"files": [], "target_size": "1MB", "output_format": "pdf"},
+            ).status_code
+            == 400
+        )
+
+        too_many = [
+            {"filename": f"f{i}.pdf", "saved_path": str(valid_up)} for i in range(51)
+        ]
+        assert (
+            client.post(
+                "/process/batch",
+                json={
+                    "files": too_many,
+                    "lang": "French",
+                    "model": "translategemma:4b",
+                },
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/convert/batch",
+                json={"files": too_many, "target_size": "1MB", "output_format": "pdf"},
+            ).status_code
+            == 400
+        )
+
+        # 2. Cross-origin CSRF rejected with 403
+        for ep, payload in (
+            (
+                "/process/batch",
+                {
+                    "files": [{"filename": "ok.pdf", "saved_path": str(valid_up)}],
+                    "lang": "French",
+                    "model": "translategemma:4b",
+                },
+            ),
+            (
+                "/convert/batch",
+                {
+                    "files": [{"filename": "ok.pdf", "saved_path": str(valid_up)}],
+                    "target_size": "1MB",
+                    "output_format": "pdf",
+                },
+            ),
+        ):
+            assert (
+                client.post(
+                    ep, json=payload, headers={"Origin": "https://evil.example"}
+                ).status_code
+                == 403
+            )
+            assert (
+                client.post(
+                    ep, json=payload, headers={"Sec-Fetch-Site": "cross-site"}
+                ).status_code
+                == 403
+            )
+
+        # 3. UPLOAD_DIR confinement checked on EVERY file in batch (403 on 2nd item)
+        mixed_files = [
+            {"filename": "ok.pdf", "saved_path": str(valid_up)},
+            {"filename": "outside.pdf", "saved_path": str(outside)},
+        ]
+        assert (
+            client.post(
+                "/process/batch",
+                json={
+                    "files": mixed_files,
+                    "lang": "French",
+                    "model": "translategemma:4b",
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/convert/batch",
+                json={
+                    "files": mixed_files,
+                    "target_size": "1MB",
+                    "output_format": "pdf",
+                },
+            ).status_code
+            == 403
+        )
+        assert outside.is_file()
+
+        # 4. Missing file -> 400; .txt rejected on /convert/batch with 400
+        assert (
+            client.post(
+                "/process/batch",
+                json={
+                    "files": [
+                        {
+                            "filename": "gone.pdf",
+                            "saved_path": str(srv.UPLOAD_DIR / "missing.pdf"),
+                        }
+                    ],
+                    "lang": "French",
+                    "model": "translategemma:4b",
+                },
+            ).status_code
+            == 400
+        )
+        r_txt = client.post(
+            "/convert/batch",
+            json={
+                "files": [{"filename": "notes.txt", "saved_path": str(txt_up)}],
+                "target_size": "1MB",
+                "output_format": "pdf",
+            },
+        )
+        assert r_txt.status_code == 400
+        assert "Text (.txt)" in r_txt.json()["detail"]
+
+    def test_process_batch_single_separate_merge_cancel_and_cleanup(
+        self, client, tmp_path
+    ):
+        from loctran.server import server as srv
+
+        out_root = tmp_path / "trans_batch_out"
+        out_root.mkdir()
+
+        def _fake_process_file(
+            src_path, dest_root, folder_name=None, progress_callback=None, **_kw
+        ):
+            if progress_callback:
+                progress_callback("Extracted", 50)
+            stem = folder_name or Path(src_path).stem
+            d = Path(dest_root) / stem
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "input_data.json").write_text(
+                json.dumps(
+                    [{"slide_num": 1, "image_path": None, "segments": [{"text": "Hi"}]}]
+                ),
+                encoding="utf-8",
+            )
+            return d
+
+        def _fake_process_folder(doc_dir, lang, model, progress_callback=None, **_kw):
+            if progress_callback:
+                progress_callback("Translated", 80)
+            (Path(doc_dir) / f"{Path(doc_dir).name}.html").write_text(
+                f"<html><body>Translated {Path(doc_dir).name} to {lang}</body></html>",
+                encoding="utf-8",
+            )
+
+        # 1. Single-file batch delegation (merge=False)
+        u_single = self._stage_upload(srv, "solo.pdf", b"%PDF-1.4")
+        with (
+            patch("loctran.server.server.process_file", side_effect=_fake_process_file),
+            patch(
+                "loctran.server.server.process_folder", side_effect=_fake_process_folder
+            ),
+        ):
+            r_s = client.post(
+                "/process/batch",
+                json={
+                    "files": [{"filename": "solo.pdf", "saved_path": str(u_single)}],
+                    "lang": "French",
+                    "model": "translategemma:4b",
+                    "output_path": str(out_root),
+                    "merge": False,
+                },
+            )
+        assert r_s.status_code == 200
+        jid_s = r_s.json()["job_id"]
+        assert srv.jobs[jid_s]["status"] == "completed"
+        assert srv.jobs[jid_s]["stats"] == {"file_count": 1, "merged": False}
+        assert not u_single.exists()
+        assert client.get(srv.jobs[jid_s]["result_url"]).status_code == 200
+
+        # 2. Multi-file separate default (merge=False) with duplicate filenames -> index.html
+        u_a1 = self._stage_upload(srv, "dup1.pdf", b"%PDF-1.4")
+        u_a2 = self._stage_upload(srv, "dup2.pdf", b"%PDF-1.4")
+        with (
+            patch("loctran.server.server.process_file", side_effect=_fake_process_file),
+            patch(
+                "loctran.server.server.process_folder", side_effect=_fake_process_folder
+            ),
+        ):
+            r_sep = client.post(
+                "/process/batch",
+                json={
+                    "files": [
+                        {"filename": "deck.pdf", "saved_path": str(u_a1)},
+                        {"filename": "deck.pdf", "saved_path": str(u_a2)},
+                    ],
+                    "lang": "French",
+                    "model": "translategemma:4b",
+                    "output_path": str(out_root),
+                    "merge": False,
+                },
+            )
+        assert r_sep.status_code == 200
+        jid_sep = r_sep.json()["job_id"]
+        assert srv.jobs[jid_sep]["status"] == "completed"
+        assert srv.jobs[jid_sep]["stats"] == {"file_count": 2, "merged": False}
+        assert srv.jobs[jid_sep]["result_url"] == f"/view/{jid_sep}/index.html"
+        assert not u_a1.exists() and not u_a2.exists()
+
+        resp_idx = client.get(f"/view/{jid_sep}/index.html")
+        assert resp_idx.status_code == 200
+        assert "2 documents translated to French" in resp_idx.text
+        assert client.get(f"/view/{jid_sep}/deck/deck.html").status_code == 200
+        assert client.get(f"/view/{jid_sep}/deck_2/deck_2.html").status_code == 200
+
+        # 3. Multi-file merged mode (merge=True) -> single unified report with clean source_file
+        u_m1 = self._stage_upload(srv, "m1.txt", b"Alpha Paris content.")
+        u_m2 = self._stage_upload(srv, "m2.txt", b"Bravo Berlin content.")
+        with patch(
+            "loctran.server.server.process_folder", side_effect=_fake_process_folder
+        ):
+            r_m = client.post(
+                "/process/batch",
+                json={
+                    "files": [
+                        {"filename": "chapter1.txt", "saved_path": str(u_m1)},
+                        {"filename": "chapter2.txt", "saved_path": str(u_m2)},
+                    ],
+                    "lang": "German",
+                    "model": "translategemma:4b",
+                    "output_path": str(out_root),
+                    "merge": True,
+                },
+            )
+        assert r_m.status_code == 200
+        jid_m = r_m.json()["job_id"]
+        assert srv.jobs[jid_m]["status"] == "completed"
+        assert srv.jobs[jid_m]["stats"] == {"file_count": 2, "merged": True}
+        assert not u_m1.exists() and not u_m2.exists()
+        merged_slides = json.loads(
+            (Path(srv.jobs[jid_m]["result_path"]) / "input_data.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert [s["source_file"] for s in merged_slides] == [
+            "chapter1.txt",
+            "chapter2.txt",
+        ]
+        resp_m = client.get(srv.jobs[jid_m]["result_url"])
+        assert resp_m.status_code == 200
+        assert "chapter1_merged" in resp_m.text
+
+        # Favicon route serves brand icon with 200 (zero console 404s on generated reports)
+        resp_fav = client.get("/favicon.ico")
+        assert resp_fav.status_code == 200
+        assert resp_fav.headers.get("content-type", "").startswith("image/")
+        assert len(resp_fav.content) > 100
+
+        # 4. Cooperative cancellation in run_batch_pipeline still cleans staged uploads
+        u_c1 = self._stage_upload(srv, "c1.pdf", b"%PDF-1.4")
+        u_c2 = self._stage_upload(srv, "c2.pdf", b"%PDF-1.4")
+        cancel_jid = "batch-trans-cancel"
+        srv.jobs[cancel_jid] = {
+            "id": cancel_jid,
+            "job_type": "translate",
+            "status": "queued",
+            "progress": 0,
+            "message": "",
+            "result_url": None,
+            "result_path": None,
+            "created_at": time.time(),
+        }
+        srv._cancel_requested.add(cancel_jid)
+        srv.run_batch_pipeline(
+            cancel_jid,
+            [(u_c1, "c1.pdf"), (u_c2, "c2.pdf")],
+            "French",
+            "translategemma:4b",
+            out_root,
+            merge=False,
+        )
+        assert srv.jobs[cancel_jid]["status"] == "cancelled"
+        assert not u_c1.exists() and not u_c2.exists()
+
+    def test_convert_batch_single_separate_merge_cancel_and_cleanup(
+        self, client, tmp_path
+    ):
+        import zipfile
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server import server as srv
+
+        out_root = tmp_path / "conv_batch_out"
+        out_root.mkdir()
+
+        def _stage_img(name: str, size: tuple[int, int] = (100, 140)) -> Path:
+            buf = io.BytesIO()
+            fmt = "PNG" if name.endswith(".png") else "JPEG"
+            PILImage.new("RGB", size, (110, 150, 190)).save(buf, fmt)
+            return self._stage_upload(srv, name, buf.getvalue())
+
+        # 1. Single-file /convert/batch
+        c1 = _stage_img("single.jpg")
+        r_single = client.post(
+            "/convert/batch",
+            json={
+                "files": [{"filename": "single.jpg", "saved_path": str(c1)}],
+                "target_size": "500KB",
+                "output_format": "pdf",
+                "output_path": str(out_root),
+                "merge": False,
+            },
+        )
+        assert r_single.status_code == 200
+        jid_1 = r_single.json()["job_id"]
+        assert srv.jobs[jid_1]["status"] == "completed"
+        assert srv.jobs[jid_1]["stats"]["file_count"] == 1
+        assert srv.jobs[jid_1]["stats"]["merged"] is False
+        assert not c1.exists()
+        assert client.get(srv.jobs[jid_1]["result_url"]).content[:4] == b"%PDF"
+
+        # 2. Multi-file separate default (merge=False) -> _converted_batch.zip
+        s1 = _stage_img("page_a.jpg", (90, 110))
+        s2 = _stage_img("page_b.png", (120, 130))
+        r_sep = client.post(
+            "/convert/batch",
+            json={
+                "files": [
+                    {"filename": "page_a.jpg", "saved_path": str(s1)},
+                    {"filename": "page_b.png", "saved_path": str(s2)},
+                ],
+                "target_size": "500KB",
+                "output_format": "pdf",
+                "output_path": str(out_root),
+                "merge": False,
+            },
+        )
+        assert r_sep.status_code == 200
+        jid_sep = r_sep.json()["job_id"]
+        assert srv.jobs[jid_sep]["status"] == "completed"
+        assert srv.jobs[jid_sep]["stats"]["file_count"] == 2
+        assert srv.jobs[jid_sep]["stats"]["merged"] is False
+        assert not s1.exists() and not s2.exists()
+
+        # /view/ remains blocked (403) for convert batch jobs; /view_file/ serves the ZIP
+        assert client.get(f"/view/{jid_sep}/page_a_compressed.pdf").status_code == 403
+        resp_zip = client.get(srv.jobs[jid_sep]["result_url"])
+        assert resp_zip.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(resp_zip.content), "r") as zf:
+            assert set(zf.namelist()) == {
+                "page_a_compressed.pdf",
+                "page_b_compressed.pdf",
+            }
+
+        # 3. Multi-file merged mode (merge=True) -> single 2-page PDF within budget
+        m1 = _stage_img("part1.jpg", (100, 120))
+        m2 = _stage_img("part2.png", (150, 180))
+        r_merge = client.post(
+            "/convert/batch",
+            json={
+                "files": [
+                    {"filename": "part1.jpg", "saved_path": str(m1)},
+                    {"filename": "part2.png", "saved_path": str(m2)},
+                ],
+                "target_size": "1MB",
+                "output_format": "pdf",
+                "output_path": str(out_root),
+                "merge": True,
+            },
+        )
+        assert r_merge.status_code == 200
+        jid_m = r_merge.json()["job_id"]
+        assert srv.jobs[jid_m]["status"] == "completed"
+        assert srv.jobs[jid_m]["stats"]["merged"] is True
+        assert not m1.exists() and not m2.exists()
+
+        resp_pdf = client.get(srv.jobs[jid_m]["result_url"])
+        assert resp_pdf.status_code == 200
+        doc = pdfium.PdfDocument(resp_pdf.content)
+        try:
+            assert len(doc) == 2
+        finally:
+            doc.close()
+
+        # 4. Mid-run InterruptedError marks batch conversion cancelled & cleans uploads
+        k1 = _stage_img("cancel_conv.jpg")
+        cancel_jid = "batch-conv-cancel"
+        srv.jobs[cancel_jid] = {
+            "id": cancel_jid,
+            "job_type": "convert",
+            "status": "queued",
+            "progress": 0,
+            "message": "",
+            "result_url": None,
+            "result_path": None,
+            "created_at": time.time(),
+        }
+        with patch(
+            "loctran.server.server.merge_and_compress_files",
+            side_effect=InterruptedError("Cancelled"),
+        ):
+            srv.run_batch_conversion(
+                cancel_jid,
+                [(k1, "cancel_conv.jpg")],
+                "500KB",
+                out_root,
+                output_format="pdf",
+                merge=True,
+            )
+        assert srv.jobs[cancel_jid]["status"] == "cancelled"
+        assert not k1.exists()
+
+    def test_static_ui_multi_file_queue_and_merge_toggle_controls(self):
+        from html.parser import HTMLParser
+
+        from loctran.server import server as srv
+
+        static_dir = Path(srv.__file__).parent / "static"
+        html_text = (static_dir / "index.html").read_text(encoding="utf-8")
+        app_js_text = (static_dir / "app.js").read_text(encoding="utf-8")
+
+        class _QueueDomParser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.ids: dict[str, dict[str, str | None]] = {}
+
+            def handle_starttag(
+                self, tag: str, attrs: list[tuple[str, str | None]]
+            ) -> None:
+                amap = dict(attrs)
+                el_id = amap.get("id")
+                if el_id:
+                    amap["__tag__"] = tag
+                    self.ids[el_id] = amap
+
+        qp = _QueueDomParser()
+        qp.feed(html_text)
+
+        assert "file-input" in qp.ids
+        assert "multiple" in qp.ids["file-input"]
+        for req_id in (
+            "add-more-files-btn",
+            "file-queue-list",
+            "merge-files-row",
+            "merge-files-checkbox",
+            "merge-files-title",
+            "merge-files-subtitle",
+        ):
+            assert req_id in qp.ids, f"Missing UI element #{req_id} in index.html"
+
+        # Merge checkbox is unchecked by default in markup
+        assert "checked" not in qp.ids["merge-files-checkbox"]
+
+        # App JS wires batch endpoints and separate-default vs merge labels cleanly
+        for expected_token in (
+            "/process/batch",
+            "/convert/batch",
+            "Files Separately",
+            "Merge & Translate",
+            "Merge & Compress to PDF",
+        ):
+            assert expected_token in app_js_text

@@ -1,6 +1,6 @@
 # CLI Reference
 
-Loctran installs two console entry points: `loctran` for launching the web server, translating documents, and running diagnostics, and `loctran-doctor` as a direct alias for `loctran doctor`.
+Loctran installs two console entry points: `loctran` for launching the web server, translating documents, compressing or converting files, and running diagnostics, and `loctran-doctor` as a direct alias for `loctran doctor`.
 
 ## Root Command: `loctran`
 
@@ -49,15 +49,15 @@ loctran serve --no-desktop --no-browser --port 9000
 
 ## `loctran translate`
 
-Extracts text segments from a single file or a directory of files and translates them through Ollama into layout-preserving HTML overlay reports.
+Extracts text segments from one or more files or directories and translates them through Ollama into layout-preserving HTML overlay reports.
 
 ```text
-loctran translate [OPTIONS] INPUT_PATH
+loctran translate [OPTIONS] INPUT_PATH...
 ```
 
-### Positional Argument
+### Positional Arguments
 
-- `INPUT_PATH`: Path to an existing input file or directory. When `INPUT_PATH` points to a directory, Loctran scans its immediate children in sorted filename order and processes all files matching `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt`. If the directory contains zero supported files, the command prints an error and exits with code `1`.
+- `INPUT_PATH...`: One or more existing file or directory paths. When a path points to a directory, Loctran scans its immediate children in sorted filename order and collects all files matching `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt`. If no supported files resolve across the supplied arguments, the command prints an error and exits with code `1`.
 
 ### Options
 
@@ -67,8 +67,9 @@ loctran translate [OPTIONS] INPUT_PATH
 | `--source-lang TEXT` | String | `auto` | Source document language ISO code, display name, Tesseract pack code, or `+`-joined multi-pack code (such as `fr`, `zh-cn`, `hi+ta`, `hin+tam`, or `auto`). Single non-English codes pair automatically with `+eng` when `eng` is installed. |
 | `--model TEXT` | String | `config.toml` (`translategemma:4b`) | Ollama model tag used for text translation. |
 | `--ocr-model TEXT` | String | `config.toml` (`glm-ocr`) | Ollama vision model tag used when `--use-ai-ocr` is enabled. |
-| `--output PATH` | Path | `outputs/` beside the input | Destination directory for generated `<document_stem>/` output folders. Defaults to `<file_parent>/outputs` for a file input or `<input_dir>/outputs` for a directory input. |
+| `--output PATH` | Path | `outputs/` beside first input | Destination directory for generated `<document_stem>/` (or `<first_stem>_merged/`) output folders. Defaults to `<first_file_parent>/outputs` for file inputs or `<first_dir>/outputs` for a directory input. |
 | `--batch-size INTEGER` | Integer | `config.toml` (`5`) | Maximum number of segments grouped into each translation chunk. Lower values (such as `2` or `3`) reduce prompt size on dense multi-column pages. |
+| `--merge` | Flag | Off | Combines multiple resolved input files in argument order into a single `<first_stem>_merged/` workspace and one continuous `<first_stem>_merged.html` Translation Report. |
 | `--extract-only` | Flag | Off | Performs page rasterization and text extraction (`input_data.json` and page JPEGs) without running LLM translation. |
 | `--force-ocr` | Flag | Off | Ignores embedded PDF digital text layers and forces OCR across every rasterized page. |
 | `--use-ai-ocr` | Flag | Off | Routes page OCR through the Ollama vision model specified by `--ocr-model` instead of Tesseract. |
@@ -100,8 +101,45 @@ loctran translate archival_scan.pdf --lang English --force-ocr --use-ai-ocr --oc
 # Translate a scanned page combining two non-English scripts (Hindi + Tamil)
 loctran translate dual_script_scan.pdf --lang English --source-lang hi+ta
 
-# Batch-translate an entire directory of scans into a custom output folder
+# Batch-translate an entire directory of scans separately into a custom output folder
 loctran translate ./scans --lang English --source-lang de --output ./scans_en
+
+# Merge multiple mixed-format inputs in order into one continuous translated report
+loctran translate intro.pdf figure1.png notes.txt --lang English --merge --output ./merged_out
+```
+
+## `loctran convert`
+
+Compresses PDFs and images toward a target byte budget, converts between `PDF`, `JPG`, and `PNG`, and optionally merges multiple inputs into one document without Ghostscript.
+
+```text
+loctran convert [OPTIONS] INPUT_PATHS...
+```
+
+### Positional Arguments
+
+- `INPUT_PATHS...`: One or more existing `.pdf`, `.jpg`, `.jpeg`, or `.png` file paths (or directories containing them). Plain-text `.txt` files are rejected with a non-zero exit status because Converter operates on visual page and image formats.
+
+### Options
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--size TEXT` | String | `1MB` | Target maximum byte budget (for example `500KB`, `1.5MB`, or `10MB`). Applies per file in default separate mode, or to the combined output file when `--merge` is passed. |
+| `--format [pdf\|jpg\|png]` | Choice | `pdf` | Output format (case-insensitive). Multi-page PDFs exported to `jpg` or `png` produce `<stem>_compressed_pages.zip`. |
+| `--merge` | Flag | Off | Imports all resolved PDFs and EXIF-upright images in argument order into one combined document (`<first_stem>_merged.<ext>`) compressed toward `--size`. |
+| `--output PATH` | Path | `outputs/` beside first input | Destination directory for converted files and `<first_stem>_converted_batch.zip` archives. |
+
+### Conversion Examples
+
+```bash
+# Compress a single PDF or convert an image scan into a PDF under 1 MB
+loctran convert scan.jpg --size 1MB --format pdf
+
+# Convert multiple files separately (saves unpacked files plus <first_stem>_converted_batch.zip)
+loctran convert p1.png p2.png annex.pdf --size 750KB --format pdf --output ./converted
+
+# Merge multiple PDFs and images in order into one compressed PDF under 2 MB
+loctran convert cover.png chapter1.pdf chapter2.pdf --merge --size 2MB --output ./merged
 ```
 
 ## `loctran doctor` and `loctran-doctor`

@@ -49,6 +49,15 @@
             line.setAttribute('d', 'M8 6.4v3.1M8 11.4h.01');
             svg.appendChild(path);
             svg.appendChild(line);
+        } else if (kind === 'chevron-up' || kind === 'chevron-down' || kind === 'remove') {
+            const path = document.createElementNS(SVG_NS, 'path');
+            const shapes = {
+                'chevron-up': 'M4.5 10 8 6.5l3.5 3.5',
+                'chevron-down': 'M4.5 6.5 8 10l3.5-3.5',
+                remove: 'M5 5l6 6M11 5l-6 6',
+            };
+            path.setAttribute('d', shapes[kind]);
+            svg.appendChild(path);
         } else {
             const circle = document.createElementNS(SVG_NS, 'circle');
             circle.setAttribute('cx', '8');
@@ -302,6 +311,17 @@
     const fileInput = document.getElementById('file-input');
     const fileNameDisplay = document.getElementById('file-name');
     const startBtn = document.getElementById('start-btn');
+    const uploadSubtext = document.getElementById('upload-subtext');
+    const addMoreFilesBtn = document.getElementById('add-more-files-btn');
+    const fileQueue = document.getElementById('file-queue');
+    const fileQueueCount = document.getElementById('file-queue-count');
+    const fileQueueList = document.getElementById('file-queue-list');
+    const queueAddBtn = document.getElementById('queue-add-btn');
+    const queueClearBtn = document.getElementById('queue-clear-btn');
+    const mergeRow = document.getElementById('merge-files-row');
+    const mergeCheckbox = document.getElementById('merge-files-checkbox');
+    const mergeTitle = document.getElementById('merge-files-title');
+    const mergeSubtitle = document.getElementById('merge-files-subtitle');
 
     const errorPanel = document.getElementById('error-panel');
     const errorMessage = document.getElementById('error-message');
@@ -352,6 +372,10 @@
         });
 
     let selectedFile = null;
+    let selectedFiles = [];
+    let lastRun = { count: 1, merged: false };
+    let uploadAbortController = null;
+    let mergeSavedFormat = null;
     let jobId = null;
     let currentMode = null;
     let startupWarningDismissed = false;
@@ -506,14 +530,26 @@
     });
 
     // --- Button Labels & Validation ---
+    function isMergeActive() {
+        return selectedFiles.length >= 2 && Boolean(mergeCheckbox && mergeCheckbox.checked);
+    }
+
     function getBtnLabel() {
-        if (currentMode === 'translator') return 'Start Translation';
-        if (currentMode === 'converter') return 'Start Conversion';
+        const count = selectedFiles.length;
+        const merge = isMergeActive();
+        if (currentMode === 'translator') {
+            if (count < 2) return 'Start Translation';
+            return merge ? `Merge & Translate ${count} Files` : `Translate ${count} Files Separately`;
+        }
+        if (currentMode === 'converter') {
+            if (count < 2) return 'Start Conversion';
+            return merge ? 'Merge & Compress to PDF' : `Convert ${count} Files Separately`;
+        }
         return 'Start';
     }
 
     function updateStartBtn() {
-        if (!selectedFile) {
+        if (!selectedFiles.length) {
             startBtn.disabled = true;
             startBtn.title = '';
             return;
@@ -554,17 +590,10 @@
 
     // --- File State & Navigation ---
     function clearSelectedFile() {
-        selectedFile = null;
+        selectedFiles = [];
         fileInput.value = '';
-        fileNameDisplay.textContent = '';
-        fileNameDisplay.style.display = 'none';
-        if (fileSizeEl) fileSizeEl.textContent = '';
-        if (fileSummary) fileSummary.style.display = 'none';
-        if (dropZonePrompt) dropZonePrompt.style.display = 'flex';
-        dropZone.classList.remove('has-file');
-        startBtn.disabled = true;
-        startBtn.title = '';
-        startBtn.textContent = getBtnLabel();
+        if (mergeCheckbox) mergeCheckbox.checked = false;
+        renderFileState();
     }
 
     function resetFileState() {
@@ -646,6 +675,7 @@
         uploadSection.style.display = 'block';
         currentMode = mode;
         syncModeSwitcher(mode);
+        syncUploadForMode();
 
         if (mode === 'translator') {
             featureTitle.textContent = 'PDF Translator';
@@ -918,13 +948,295 @@
         }
     }
 
-    // --- File Upload & Drag-and-Drop ---
+    // --- Multi-File Queue, Upload & Drag-and-Drop (1 to 50 files) ---
     const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+    const MAX_QUEUE_FILES = 50;
     const ALLOWED_EXTS = ['pdf', 'jpg', 'jpeg', 'png', 'txt'];
-    const ALLOWED_MIMES = ['application/pdf', 'image/jpeg', 'image/png', 'text/plain'];
+    const CONVERTER_EXTS = ['pdf', 'jpg', 'jpeg', 'png'];
+
+    function allowedExtsForMode() {
+        return currentMode === 'converter' ? CONVERTER_EXTS : ALLOWED_EXTS;
+    }
+
+    function fileExt(file) {
+        const parts = String(file.name || '').split('.');
+        return parts.length > 1 ? parts.pop().toLowerCase() : '';
+    }
+
+    function fileKey(file) {
+        return `${file.name}|${file.size}|${file.lastModified}`;
+    }
+
+    function listNames(names) {
+        const shown = names.slice(0, 3).join(', ');
+        return names.length > 3 ? `${shown} and ${names.length - 3} more` : shown;
+    }
+
+    function syncUploadForMode() {
+        const isConverter = currentMode === 'converter';
+        fileInput.setAttribute('accept', isConverter ? '.pdf,.jpg,.jpeg,.png' : '.pdf,.jpg,.jpeg,.png,.txt');
+        if (uploadSubtext) {
+            uploadSubtext.textContent = isConverter
+                ? 'PDF, JPG, PNG \u00b7 Up to 50 files \u00b7 50 MB each'
+                : 'PDF, JPG, PNG, TXT \u00b7 Up to 50 files \u00b7 50 MB each';
+        }
+        dropZone.setAttribute(
+            'aria-label',
+            isConverter ? 'Upload PDF, JPG, or PNG files' : 'Upload PDF, JPG, PNG, or TXT files'
+        );
+        if (isConverter) {
+            const txtNames = selectedFiles.filter((f) => fileExt(f) === 'txt').map((f) => f.name);
+            if (txtNames.length) {
+                selectedFiles = selectedFiles.filter((f) => fileExt(f) !== 'txt');
+                showError(`Text (.txt) files cannot be converted and were removed: ${listNames(txtNames)}.`);
+                renderFileState();
+            }
+        }
+    }
+
+    function addFiles(fileList) {
+        const incoming = Array.from(fileList || []);
+        if (!incoming.length) return;
+        const allowed = allowedExtsForMode();
+        const existing = new Set(selectedFiles.map(fileKey));
+        const skippedTxt = [];
+        const skippedType = [];
+        const skippedSize = [];
+        let skippedLimit = 0;
+
+        for (const file of incoming) {
+            const ext = fileExt(file);
+            if (!allowed.includes(ext)) {
+                if (ext === 'txt' && currentMode === 'converter') {
+                    skippedTxt.push(file.name);
+                } else {
+                    skippedType.push(file.name);
+                }
+                continue;
+            }
+            if (file.size > MAX_UPLOAD_BYTES) {
+                skippedSize.push(file.name);
+                continue;
+            }
+            const key = fileKey(file);
+            if (existing.has(key)) continue;
+            if (selectedFiles.length >= MAX_QUEUE_FILES) {
+                skippedLimit += 1;
+                continue;
+            }
+            existing.add(key);
+            selectedFiles.push(file);
+        }
+
+        const messages = [];
+        if (skippedTxt.length) {
+            messages.push(`Text (.txt) files cannot be converted: ${listNames(skippedTxt)}.`);
+        }
+        if (skippedType.length) {
+            const kinds = currentMode === 'converter' ? 'PDF, JPG, or PNG' : 'PDF, JPG, PNG, or TXT';
+            messages.push(`Unsupported format (use ${kinds}): ${listNames(skippedType)}.`);
+        }
+        if (skippedSize.length) {
+            messages.push(`Over the 50 MB limit: ${listNames(skippedSize)}.`);
+        }
+        if (skippedLimit) {
+            messages.push(`The queue holds up to ${MAX_QUEUE_FILES} files. ${skippedLimit} not added.`);
+        }
+        if (messages.length) {
+            showError(messages.join(' '));
+        } else {
+            hideError();
+        }
+        renderFileState();
+    }
+
+    function applyMergeFormatLock() {
+        if (!formatSel) return;
+        const lock = currentMode === 'converter' && isMergeActive();
+        const options = Array.from(formatSel.options);
+        if (lock) {
+            if (mergeSavedFormat === null) mergeSavedFormat = formatSel.value;
+            formatSel.value = 'pdf';
+            options.forEach((opt) => {
+                opt.disabled = opt.value !== 'pdf';
+            });
+        } else {
+            options.forEach((opt) => {
+                opt.disabled = false;
+            });
+            if (mergeSavedFormat !== null) {
+                formatSel.value = mergeSavedFormat;
+                mergeSavedFormat = null;
+            }
+        }
+    }
+
+    function syncMergeRow() {
+        if (!mergeRow) return;
+        mergeRow.style.display = selectedFiles.length >= 2 ? 'block' : 'none';
+        if (currentMode === 'converter') {
+            if (mergeTitle) mergeTitle.textContent = 'Merge files into one PDF';
+            if (mergeSubtitle) {
+                mergeSubtitle.textContent =
+                    'Off: convert each file separately (.zip) \u00b7 On: merge in order within target size';
+            }
+        } else {
+            if (mergeTitle) mergeTitle.textContent = 'Merge files into one document';
+            if (mergeSubtitle) {
+                mergeSubtitle.textContent =
+                    'Off: translate each file separately \u00b7 On: combine in order into one continuous report';
+            }
+        }
+    }
+
+    function makeQueueButton(kind, label, disabled, onClick, extraClass) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = extraClass ? `queue-icon-btn ${extraClass}` : 'queue-icon-btn';
+        btn.setAttribute('aria-label', label);
+        btn.title = label;
+        btn.disabled = Boolean(disabled);
+        btn.setAttribute('data-queue-action', kind);
+        btn.appendChild(createSvgIcon(kind));
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            onClick();
+        });
+        return btn;
+    }
+
+    function focusQueueControl(index, kind) {
+        if (!fileQueueList) return;
+        const item = fileQueueList.children[index];
+        if (!item) return;
+        let target = item.querySelector(`[data-queue-action="${kind}"]`);
+        if (!target || target.disabled) {
+            target = item.querySelector('.queue-icon-btn:not(:disabled)');
+        }
+        if (target) target.focus();
+    }
+
+    function moveFile(index, delta) {
+        const next = index + delta;
+        if (next < 0 || next >= selectedFiles.length) return;
+        const moved = selectedFiles[index];
+        selectedFiles[index] = selectedFiles[next];
+        selectedFiles[next] = moved;
+        renderFileState();
+        focusQueueControl(next, delta < 0 ? 'chevron-up' : 'chevron-down');
+    }
+
+    function removeFile(index) {
+        selectedFiles.splice(index, 1);
+        renderFileState();
+        if (selectedFiles.length >= 2) {
+            focusQueueControl(Math.min(index, selectedFiles.length - 1), 'remove');
+        }
+    }
+
+    function renderQueueList() {
+        if (!fileQueueList) return;
+        clearChildren(fileQueueList);
+        const count = selectedFiles.length;
+        selectedFiles.forEach((file, idx) => {
+            const li = document.createElement('li');
+            li.className = 'file-queue-item';
+
+            const num = document.createElement('span');
+            num.className = 'queue-index';
+            num.textContent = String(idx + 1);
+
+            const badge = document.createElement('span');
+            badge.className = 'file-badge queue-badge';
+            badge.textContent = (fileExt(file) || 'doc').toUpperCase();
+
+            const name = document.createElement('span');
+            name.className = 'queue-name';
+            name.textContent = file.name;
+            name.title = file.name;
+
+            const size = document.createElement('span');
+            size.className = 'queue-size';
+            size.textContent = formatFileSize(file.size);
+
+            const actions = document.createElement('div');
+            actions.className = 'queue-item-actions';
+            actions.appendChild(
+                makeQueueButton('chevron-up', `Move ${file.name} up`, idx === 0, () => moveFile(idx, -1))
+            );
+            actions.appendChild(
+                makeQueueButton('chevron-down', `Move ${file.name} down`, idx === count - 1, () => moveFile(idx, 1))
+            );
+            actions.appendChild(
+                makeQueueButton('remove', `Remove ${file.name}`, false, () => removeFile(idx), 'queue-remove-btn')
+            );
+
+            li.appendChild(num);
+            li.appendChild(badge);
+            li.appendChild(name);
+            li.appendChild(size);
+            li.appendChild(actions);
+            fileQueueList.appendChild(li);
+        });
+    }
+
+    function renderFileState() {
+        selectedFile = selectedFiles[0] || null;
+        const count = selectedFiles.length;
+        if (count < 2 && mergeCheckbox && mergeCheckbox.checked) {
+            mergeCheckbox.checked = false;
+        }
+        applyMergeFormatLock();
+
+        if (count === 0) {
+            fileNameDisplay.textContent = '';
+            fileNameDisplay.style.display = 'none';
+            if (fileSizeEl) fileSizeEl.textContent = '';
+            if (fileSummary) fileSummary.style.display = 'none';
+            if (fileQueue) fileQueue.style.display = 'none';
+            if (fileQueueList) clearChildren(fileQueueList);
+            if (dropZonePrompt) dropZonePrompt.style.display = 'flex';
+            dropZone.classList.remove('has-file', 'has-queue');
+        } else if (count === 1) {
+            const file = selectedFiles[0];
+            if (fileExtBadge) fileExtBadge.textContent = (fileExt(file) || 'doc').toUpperCase();
+            fileNameDisplay.textContent = file.name;
+            fileNameDisplay.style.display = 'block';
+            if (fileSizeEl) fileSizeEl.textContent = formatFileSize(file.size);
+            if (dropZonePrompt) dropZonePrompt.style.display = 'none';
+            if (fileQueue) fileQueue.style.display = 'none';
+            if (fileQueueList) clearChildren(fileQueueList);
+            if (fileSummary) fileSummary.style.display = 'flex';
+            dropZone.classList.add('has-file');
+            dropZone.classList.remove('has-queue');
+        } else {
+            const totalBytes = selectedFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+            fileNameDisplay.textContent = `${count} files`;
+            if (fileQueueCount) {
+                fileQueueCount.textContent = `${count} files \u00b7 ${formatFileSize(totalBytes)}`;
+            }
+            if (dropZonePrompt) dropZonePrompt.style.display = 'none';
+            if (fileSummary) fileSummary.style.display = 'none';
+            if (fileQueue) fileQueue.style.display = 'block';
+            dropZone.classList.add('has-file', 'has-queue');
+            renderQueueList();
+        }
+
+        syncMergeRow();
+        startBtn.textContent = getBtnLabel();
+        updateStartBtn();
+    }
+
+    function openFilePicker(e) {
+        if (e) e.stopPropagation();
+        fileInput.click();
+    }
 
     dropZone.addEventListener('click', (e) => {
-        if (clearFileBtn && clearFileBtn.contains(e.target)) return;
+        const target = e.target;
+        if (target && target.closest && (target.closest('button') || target.closest('#file-queue'))) {
+            return;
+        }
         fileInput.click();
     });
 
@@ -949,57 +1261,35 @@
         e.preventDefault();
         dropZone.classList.remove('dragover');
         if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-            handleFile(e.dataTransfer.files[0]);
+            addFiles(e.dataTransfer.files);
         }
     });
 
     fileInput.addEventListener('change', () => {
         if (fileInput.files && fileInput.files.length) {
-            handleFile(fileInput.files[0]);
+            addFiles(fileInput.files);
         }
+        fileInput.value = '';
     });
 
-    if (clearFileBtn) {
-        clearFileBtn.addEventListener('click', (e) => {
+    if (addMoreFilesBtn) addMoreFilesBtn.addEventListener('click', openFilePicker);
+    if (queueAddBtn) queueAddBtn.addEventListener('click', openFilePicker);
+
+    [clearFileBtn, queueClearBtn].forEach((btn) => {
+        if (!btn) return;
+        btn.addEventListener('click', (e) => {
             e.stopPropagation();
             clearSelectedFile();
             hideError();
         });
-    }
+    });
 
-    function handleFile(file) {
-        const parts = file.name.split('.');
-        const ext = parts.length > 1 ? parts.pop().toLowerCase() : '';
-        const mimeOk = file.type ? ALLOWED_MIMES.includes(file.type) : ALLOWED_EXTS.includes(ext);
-        if (!mimeOk && !ALLOWED_EXTS.includes(ext)) {
-            showError('Please upload a PDF, image (JPG/PNG), or TXT file.');
-            return;
-        }
-        if (file.size > MAX_UPLOAD_BYTES) {
-            showError('File too large. Maximum size is 50 MB.');
-            return;
-        }
-
-        hideError();
-        selectedFile = file;
-
-        if (fileExtBadge) {
-            fileExtBadge.textContent = (ext || 'DOC').toUpperCase();
-        }
-        fileNameDisplay.textContent = file.name;
-        fileNameDisplay.style.display = 'block';
-        if (fileSizeEl) {
-            fileSizeEl.textContent = formatFileSize(file.size);
-        }
-        if (dropZonePrompt) {
-            dropZonePrompt.style.display = 'none';
-        }
-        if (fileSummary) {
-            fileSummary.style.display = 'flex';
-        }
-        dropZone.classList.add('has-file');
-
-        updateStartBtn();
+    if (mergeCheckbox) {
+        mergeCheckbox.addEventListener('change', () => {
+            applyMergeFormatLock();
+            startBtn.textContent = getBtnLabel();
+            updateStartBtn();
+        });
     }
 
     // --- Folder Picker with Default Output Fallback ---
@@ -1031,9 +1321,16 @@
         });
     }
 
-    // --- Cancel Job ---
+    // --- Cancel Job (also aborts in-flight multi-file uploads) ---
     cancelBtn.addEventListener('click', async () => {
-        if (!jobId) return;
+        if (!jobId) {
+            if (uploadAbortController) {
+                uploadAbortController.abort();
+                uploadAbortController = null;
+                recoverToUpload('Upload cancelled.');
+            }
+            return;
+        }
         try {
             await fetch(`/cancel/${jobId}`, { method: 'POST' });
         } catch (err) {
@@ -1051,12 +1348,139 @@
         }
     });
 
+    // --- Multi-File Batch Job (sequential uploads -> /process/batch or /convert/batch) ---
+    function formatApiError(data, fallback) {
+        if (!data) return fallback;
+        if (typeof data.detail === 'string' && data.detail) return data.detail;
+        if (Array.isArray(data.detail) && data.detail.length) {
+            return data.detail
+                .map((d) => (d && d.msg ? String(d.msg) : String(d)))
+                .join('; ');
+        }
+        if (typeof data.message === 'string' && data.message) return data.message;
+        return fallback;
+    }
+
+    async function startBatchJob() {
+        const files = selectedFiles.slice();
+        const total = files.length;
+        const merge = isMergeActive() || Boolean(mergeCheckbox && mergeCheckbox.checked);
+
+        hideError();
+        jobId = null;
+        lastRun = { count: total, merged: merge };
+        startBtn.disabled = true;
+        ocrFallbackNotice.style.display = 'none';
+
+        startBtn.textContent = 'Choose save location...';
+        const outputPath = await chooseFolder();
+        if (outputPath === '__CANCELLED__') {
+            startBtn.textContent = getBtnLabel();
+            startBtn.disabled = false;
+            updateStartBtn();
+            return;
+        }
+
+        const controller = new AbortController();
+        uploadAbortController = controller;
+        const { signal } = controller;
+
+        setProgressValue(0);
+        statusText.textContent = `Uploading file 1 of ${total}...`;
+        uploadSection.style.display = 'none';
+        showProgressSection();
+
+        try {
+            const uploaded = [];
+            for (let i = 0; i < total; i += 1) {
+                const file = files[i];
+                statusText.textContent = `Uploading file ${i + 1} of ${total}...`;
+                const formData = new FormData();
+                formData.append('file', file);
+                const uploadRes = await fetch('/upload', { method: 'POST', body: formData, signal });
+                const uploadData = await uploadRes.json();
+                if (!uploadRes.ok) {
+                    throw new Error(`${file.name}: ${formatApiError(uploadData, 'Upload failed')}`);
+                }
+                uploaded.push({
+                    filename: uploadData.filename || file.name,
+                    saved_path: uploadData.saved_path,
+                });
+                setProgressValue(Math.round(((i + 1) / total) * 8));
+            }
+            if (signal.aborted) return;
+
+            statusText.textContent = merge ? `Merging ${total} files...` : `Queuing ${total} files...`;
+
+            let url;
+            let body;
+            if (currentMode === 'translator') {
+                const useAiOcr = aiOcrCheckbox.checked;
+                body = {
+                    files: uploaded,
+                    lang: targetLangSel.value,
+                    model: translateModelSel.value.trim(),
+                    output_path: outputPath || null,
+                    use_ai_ocr: useAiOcr,
+                    vision_model: useAiOcr ? visionModelSel.value.trim() : 'glm-ocr:latest',
+                    source_lang: sourceLangSel.value,
+                    merge,
+                };
+                url = '/process/batch';
+            } else {
+                body = {
+                    files: uploaded,
+                    target_size: `${sizeInput.value}${sizeUnitSel.value}`,
+                    output_format: merge ? 'pdf' : formatSel.value,
+                    output_path: outputPath || null,
+                    merge,
+                };
+                url = '/convert/batch';
+            }
+
+            const batchRes = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+                signal,
+            });
+            const batchData = await batchRes.json();
+            if (signal.aborted) return;
+            if (!batchRes.ok) {
+                recoverToUpload(formatApiError(batchData, 'An error occurred.'), true);
+                return;
+            }
+
+            uploadAbortController = null;
+            jobId = batchData.job_id;
+            statusText.textContent = 'Initializing...';
+            pollStatus();
+        } catch (err) {
+            if (signal.aborted || (err && err.name === 'AbortError')) return;
+            console.error('[batch] failed:', err);
+            const message = err && err.message ? err.message : String(err);
+            recoverToUpload(`Error starting batch: ${message}`, true);
+        } finally {
+            if (uploadAbortController === controller) {
+                uploadAbortController = null;
+            }
+        }
+    }
+
     // --- Start Job Execution ---
     startBtn.addEventListener('click', async () => {
-        if (!selectedFile) return;
+        if (!selectedFiles.length) return;
         updateStartBtn();
         if (startBtn.disabled) return;
 
+        if (selectedFiles.length >= 2 || (mergeCheckbox && mergeCheckbox.checked)) {
+            await startBatchJob();
+            return;
+        }
+
+        const singleFile = selectedFiles[0];
+        jobId = null;
+        lastRun = { count: 1, merged: false };
         hideError();
         startBtn.disabled = true;
         startBtn.textContent = 'Uploading...';
@@ -1065,7 +1489,7 @@
         try {
             // Step 1: Upload
             const formData = new FormData();
-            formData.append('file', selectedFile);
+            formData.append('file', singleFile);
             const uploadRes = await fetch('/upload', { method: 'POST', body: formData });
             const uploadData = await uploadRes.json();
             if (!uploadRes.ok) {
@@ -1204,14 +1628,38 @@
         hideProgressSection();
         showResultSection();
 
+        const stats = (data && data.stats) || {};
+        const count = Number(stats.file_count) || lastRun.count || 1;
+        const merged = typeof stats.merged === 'boolean' ? stats.merged : Boolean(lastRun.merged);
+
         if (currentMode === 'translator') {
-            resultLink.textContent = 'View Report In Browser';
-            resultDesc.textContent = 'Your document has been translated with spatial layout preserved.';
+            if (count >= 2 && merged) {
+                resultLink.textContent = 'View Merged Report';
+                resultDesc.textContent =
+                    `Merged ${count} files in order into one continuous report with spatial layout preserved.`;
+            } else if (count >= 2) {
+                resultLink.textContent = `View Batch Report (${count} files)`;
+                resultDesc.textContent =
+                    `Translated ${count} files separately. The batch report links to each document.`;
+            } else {
+                resultLink.textContent = 'View Report In Browser';
+                resultDesc.textContent = 'Your document has been translated with spatial layout preserved.';
+            }
         } else {
-            resultLink.textContent = 'Download / View File';
-            let desc = 'Conversion complete.';
-            if (data.stats) {
-                desc += ` Reduced to ${data.stats.compressed} (${data.stats.reduction} saved).`;
+            let desc;
+            if (count >= 2 && merged) {
+                resultLink.textContent = 'Download Merged PDF';
+                desc = `Merged ${count} files in order into one PDF.`;
+            } else if (count >= 2) {
+                resultLink.textContent = `Download Converted ZIP (${count} files)`;
+                desc = `Converted ${count} files separately and bundled them as a ZIP.`;
+            } else {
+                resultLink.textContent = 'View Converted File';
+                desc = 'Conversion complete.';
+            }
+            if (stats.original && stats.compressed) {
+                const reduction = stats.reduction ? ` (${stats.reduction} reduction)` : '';
+                desc += ` ${stats.original} \u2192 ${stats.compressed}${reduction}.`;
             }
             resultDesc.textContent = desc;
         }

@@ -1866,7 +1866,50 @@ class TestBrokenToUnicodeAndCrossScriptGuards:
         assert ext._dominant_script_family("اللغة العربية") == "arabic"
         assert ext._dominant_script_family("東京大学") == "cjk"
         assert ext._dominant_script_family("서울대학교") == "hangul"
+        assert ext._dominant_script_family("বাংলা ভাষা") == "bengali"
+        assert ext._dominant_script_family("ਪੰਜਾਬੀ ਭਾਸ਼ਾ") == "gurmukhi"
+        assert ext._dominant_script_family("ગુજરાતી ભાષા") == "gujarati"
+        assert ext._dominant_script_family("ଓଡ଼ିଆ ଭାଷା") == "oriya"
+        assert ext._dominant_script_family("தமிழ் மொழி") == "tamil"
+        assert ext._dominant_script_family("తెలుగు భాష") == "telugu"
+        assert ext._dominant_script_family("ಕನ್ನಡ ಭಾಷೆ") == "kannada"
+        assert ext._dominant_script_family("മലയാളം ഭാഷ") == "malayalam"
+        assert ext._dominant_script_family("Ελληνική γλώσσα") == "greek"
+        assert ext._dominant_script_family("השפה העברית") == "hebrew"
+        assert ext._dominant_script_family("ภาษาไทย") == "thai"
+        assert ext._dominant_script_family("ქართული") is None
         assert ext._dominant_script_family("A") is None
+
+        # Uncovered raster image & outlined-glyph path detection + dark-image preproc
+        from PIL import Image
+        from types import SimpleNamespace
+
+        dark_im = Image.new("RGB", (60, 60), (15, 15, 15))
+        assert ext._is_dark_background_image(dark_im) is True
+        assert ext._preprocess_image(dark_im) is not None
+
+        class PdfImage:
+            def get_bounds(self):
+                return (20.0, 20.0, 220.0, 120.0)
+
+        class PdfPathObject:
+            def __init__(self, idx: int) -> None:
+                self._x = float(10 + (idx % 10) * 12)
+                self._y = float(20 + (idx // 10) * 18)
+
+            def get_bounds(self):
+                return (self._x, self._y, self._x + 8.0, self._y + 12.0)
+
+        page_with_img = SimpleNamespace(get_objects=lambda **_kw: [PdfImage()])
+        assert ext._page_has_uncovered_raster_images(
+            page_with_img, 600.0, 400.0, [], 0.10
+        )
+        page_with_paths = SimpleNamespace(
+            get_objects=lambda **_kw: [PdfPathObject(k) for k in range(22)]
+        )
+        assert ext._page_has_uncovered_raster_images(
+            page_with_paths, 600.0, 400.0, [], 0.10
+        )
 
         raw_segs = [
             {

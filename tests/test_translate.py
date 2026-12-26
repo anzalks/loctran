@@ -1811,6 +1811,31 @@ class TestTranslatorAndRendererRegressions:
         assert _infer_source_lang("Русский текст", "en") == ("Russian", "ru")
         assert _infer_source_lang("বাংলা ভাষা", "en") == ("Bengali", "bn")
         assert _infer_source_lang("தமிழ் மொழி", "en") == ("Tamil", "ta")
+        assert _infer_source_lang("తెలుగు భాష", "en") == ("Telugu", "te")
+        assert _infer_source_lang("മലയാളം ഭാഷ", "en") == ("Malayalam", "ml")
+        assert _infer_source_lang("ಕನ್ನಡ ಭಾಷೆ", "en") == ("Kannada", "kn")
+        assert _infer_source_lang("ગુજરાતી ભાષા", "en") == ("Gujarati", "gu")
+        assert _infer_source_lang("ਪੰਜਾਬੀ ਭਾਸ਼ਾ", "en") == ("Punjabi", "pa")
+        assert _infer_source_lang("ଓଡ଼ିଆ ଭାଷା", "en") == ("Odia", "or")
+        assert _infer_source_lang("සිංහල භාෂාව", "en") == ("Sinhala", "si")
+        assert _infer_source_lang("ภาษาไทย", "en") == ("Thai", "th")
+        assert _infer_source_lang("ພາສາລາວ", "en") == ("Lao", "lo")
+        assert _infer_source_lang("မြန်မာဘာသာ", "en") == ("Burmese", "my")
+        assert _infer_source_lang("ភាសាខ្មែរ", "en") == ("Khmer", "km")
+        assert _infer_source_lang("השפה העברית", "en") == ("Hebrew", "he")
+        assert _infer_source_lang("Ελληνική γλώσσα", "en") == ("Greek", "el")
+        assert _infer_source_lang("ქართული ენა", "en") == ("Georgian", "ka")
+        assert _infer_source_lang("Հայոց լեզու", "en") == ("Armenian", "hy")
+        # Long Devanagari / Arabic / Cyrillic sentences exercise detect_langs branch
+        assert _infer_source_lang(
+            "भारत सरकार का नाभिकीय विज्ञान एवं गणित का राष्ट्रीय केंद्र", "en"
+        )[1] in ("hi", "mr", "ne")
+        assert _infer_source_lang(
+            "هذه الوثيقة الرسمية صادرة عن المجلس الأكاديمي للجامعة الوطنية", "en"
+        )[1] in ("ar", "fa", "ur")
+        assert _infer_source_lang(
+            "Этот официальный документ выдан научным советом университета", "en"
+        )[1] in ("ru", "uk", "bg")
         assert _infer_source_lang("Bonjour tout le monde ici", "en") == (
             "French",
             "fr",
@@ -2199,3 +2224,61 @@ class TestTranslatorAndRendererRegressions:
         )
         assert 'class="translated-box"' not in date_html
         assert 'class="untranslated-note"' not in date_html
+
+    def test_write_batch_index_html_apple_hig_palette_and_xss_safety(self, tmp_path):
+        from loctran.translate import write_batch_index_html
+
+        batch_dir = tmp_path / "batch_reports"
+        entries = [
+            {
+                "filename": "Annual Report.pdf",
+                "html_rel_path": "Annual_Report\\Annual_Report.html",
+                "page_count": 3,
+            },
+            {
+                "filename": '<img src=x onerror="alert(1)">.pdf',
+                "html_rel_path": "  java\nscript:alert(document.cookie)",
+                "page_count": "not-an-int",
+            },
+            {
+                "filename": "Absolute Path.pdf",
+                "html_rel_path": "/etc/passwd",
+                "page_count": 1,
+            },
+        ]
+        idx_path = write_batch_index_html(
+            batch_dir, entries, target_lang='French <script>alert("xss")</script>'
+        )
+        assert idx_path == batch_dir / "index.html"
+        html = idx_path.read_text(encoding="utf-8")
+
+        # Self-contained Apple-HIG muted-purple light & dark CSS tokens + 0.5px hairlines
+        for token in (
+            "#F5F3F7",
+            "#121016",
+            "#18151E",
+            "#6B5A8E",
+            "#9E8EC2",
+            "prefers-color-scheme: dark",
+            "--hairline: 0.5px",
+        ):
+            assert token in html
+        assert "http://" not in html and "https://" not in html
+        assert "<script" not in html.lower()
+
+        # Relative link preserved (with normalized forward slash); dangerous hrefs neutralized
+        assert 'href="Annual_Report/Annual_Report.html"' in html
+        assert "3 pages" in html
+        assert "1 page" in html
+        assert "4 total pages" in html
+        assert "javascript:" not in html.lower()
+        assert "/etc/passwd" not in html
+        assert html.count('href="#"') == 2
+        assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;.pdf" in html
+        assert "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;" in html
+
+        # Empty batch renders empty-state card cleanly
+        empty_idx = write_batch_index_html(tmp_path / "empty_batch", [], "English")
+        empty_html = empty_idx.read_text(encoding="utf-8")
+        assert "No translated documents in this batch." in empty_html
+        assert "0 documents translated to English" in empty_html

@@ -31,6 +31,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from loctran import __version__ as _LOCTRAN_VERSION
 from loctran.config import AppSettings, get_loctran_home, load_settings
@@ -111,8 +112,14 @@ _TRANSLATE_KEYWORDS: tuple[str, ...] = (
 
 
 try:
-    from loctran.extraction import process_file
-    from loctran.server.compress import compress_file, format_size, parse_size
+    from loctran.extraction import process_file, process_files_merged
+    from loctran.server.compress import (
+        batch_compress_files,
+        compress_file,
+        format_size,
+        merge_and_compress_files,
+        parse_size,
+    )
     from loctran.server.store import cleanup_old_jobs as _store_cleanup
     from loctran.server.store import init_db, list_active_jobs, upsert_job
     from loctran.translate import (
@@ -120,6 +127,7 @@ try:
         check_ollama_connection,
         list_models,
         process_folder,
+        write_batch_index_html,
     )
 except ImportError as e:
     logger.error(f"Failed to import local modules: {e}")
@@ -362,6 +370,443 @@ def run_pipeline(
         finally:
             _cancel_requested.discard(job_id)
             _safe_cleanup_upload(file_path)
+
+
+def run_batch_pipeline(
+    job_id: str,
+    file_items: list[tuple[Path, str]],
+    lang: str,
+    model: str,
+    output_root: Path | None = None,
+    use_ai_ocr: bool = False,
+    vision_model: str = "glm-ocr:latest",
+    source_lang: str = "auto",
+    merge: bool = False,
+) -> None:
+    """Background task to run multi-file separate or merged translation."""
+    import json as _json
+
+    def is_cancelled() -> bool:
+        return (
+            job_id in _cancel_requested
+            or jobs.get(job_id, {}).get("status") == JobStatus.CANCELLED
+        )
+
+    def _mark_cancelled() -> None:
+        _cancel_requested.discard(job_id)
+        if job_id in jobs:
+            jobs[job_id]["status"] = JobStatus.CANCELLED
+            jobs[job_id]["message"] = "Job cancelled"
+            upsert_job(jobs[job_id])
+
+    with _JOB_SEMAPHORE:
+        try:
+            if is_cancelled():
+                _mark_cancelled()
+                return
+
+            _ensure_runtime_dirs()
+            effective_output_root = (
+                output_root if output_root is not None else OUTPUT_DIR
+            )
+            effective_output_root.mkdir(parents=True, exist_ok=True)
+
+            def update_progress(msg: str, percent: int) -> None:
+                if is_cancelled():
+                    return
+                if job_id in jobs:
+                    jobs[job_id]["message"] = msg
+                    jobs[job_id]["progress"] = percent
+                    upsert_job(jobs[job_id])
+
+            first_stem = _sanitize_filename(Path(file_items[0][1]).stem) or "document"
+            n_files = len(file_items)
+
+            if n_files == 1 and not merge:
+                src_path, original_filename = file_items[0]
+
+                def _ext_progress_single(msg: str, pct: int) -> None:
+                    update_progress(msg, int(pct / 2))
+
+                def _trans_progress_single(msg: str, pct: int) -> None:
+                    update_progress(msg, 50 + int(pct / 2))
+
+                jobs[job_id]["status"] = JobStatus.EXTRACTING
+                update_progress("Starting extraction...", 0)
+
+                ext_kwargs: dict[str, Any] = {
+                    "progress_callback": _ext_progress_single,
+                    "folder_name": Path(original_filename).stem,
+                    "use_ai_ocr": use_ai_ocr,
+                    "vision_model": vision_model,
+                    "source_lang": source_lang,
+                }
+                if _supports_kwarg(process_file, "cancel_check"):
+                    ext_kwargs["cancel_check"] = is_cancelled
+
+                doc_dir = process_file(src_path, effective_output_root, **ext_kwargs)
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+                if not doc_dir:
+                    raise Exception("Extraction failed to create output directory")
+
+                jobs[job_id]["result_path"] = str(doc_dir)
+                if use_ai_ocr:
+                    _report_ocr_fallbacks(doc_dir, job_id, update_progress)
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+
+                jobs[job_id]["status"] = JobStatus.TRANSLATING
+                update_progress("Starting translation...", 50)
+
+                trans_kwargs: dict[str, Any] = {
+                    "progress_callback": _trans_progress_single
+                }
+                if _supports_kwarg(process_folder, "cancel_check"):
+                    trans_kwargs["cancel_check"] = is_cancelled
+
+                process_folder(doc_dir, lang, model, **trans_kwargs)
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+
+                update_progress("All done!", 100)
+                jobs[job_id]["status"] = JobStatus.COMPLETED
+                jobs[job_id]["result_url"] = f"/view/{job_id}/{doc_dir.name}.html"
+                jobs[job_id]["stats"] = {"file_count": 1, "merged": False}
+                upsert_job(jobs[job_id])
+                return
+
+            if merge:
+
+                def _ext_progress_merge(msg: str, pct: int) -> None:
+                    update_progress(msg, int(pct / 2))
+
+                def _trans_progress_merge(msg: str, pct: int) -> None:
+                    update_progress(msg, 50 + int(pct / 2))
+
+                jobs[job_id]["status"] = JobStatus.EXTRACTING
+                update_progress("Starting merged extraction...", 0)
+
+                merge_kwargs: dict[str, Any] = {
+                    "merged_name": f"{first_stem}_merged",
+                    "force_ocr": False,
+                    "use_ai_ocr": use_ai_ocr,
+                    "vision_model": vision_model,
+                    "progress_callback": _ext_progress_merge,
+                    "source_lang": source_lang,
+                }
+                if _supports_kwarg(process_files_merged, "cancel_check"):
+                    merge_kwargs["cancel_check"] = is_cancelled
+                if _supports_kwarg(process_files_merged, "source_names"):
+                    merge_kwargs["source_names"] = [orig for _, orig in file_items]
+
+                doc_dir = process_files_merged(
+                    [p for p, _ in file_items],
+                    effective_output_root,
+                    **merge_kwargs,
+                )
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+                if not doc_dir:
+                    raise Exception(
+                        "Merged extraction failed to create output directory"
+                    )
+
+                jobs[job_id]["result_path"] = str(doc_dir)
+                if use_ai_ocr:
+                    _report_ocr_fallbacks(doc_dir, job_id, update_progress)
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+
+                jobs[job_id]["status"] = JobStatus.TRANSLATING
+                update_progress("Starting translation...", 50)
+
+                trans_kwargs = {"progress_callback": _trans_progress_merge}
+                if _supports_kwarg(process_folder, "cancel_check"):
+                    trans_kwargs["cancel_check"] = is_cancelled
+
+                process_folder(doc_dir, lang, model, **trans_kwargs)
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+
+                update_progress("All done!", 100)
+                jobs[job_id]["status"] = JobStatus.COMPLETED
+                jobs[job_id]["result_url"] = f"/view/{job_id}/{doc_dir.name}.html"
+                jobs[job_id]["stats"] = {"file_count": n_files, "merged": True}
+                upsert_job(jobs[job_id])
+                return
+
+            # Separate multi-file batch mode (n_files >= 2 and not merge)
+            batch_dir = effective_output_root / f"{first_stem}_batch"
+            if batch_dir.exists() and any(batch_dir.iterdir()):
+                batch_dir = (
+                    effective_output_root / f"{first_stem}_batch_{int(time.time())}"
+                )
+            batch_dir.mkdir(parents=True, exist_ok=True)
+
+            used_stems: dict[str, int] = {}
+            entries: list[dict[str, Any]] = []
+
+            for idx, (src_path, orig_name) in enumerate(file_items):
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+
+                base_stem = _sanitize_filename(Path(orig_name).stem) or f"doc_{idx + 1}"
+                stem_count = used_stems.get(base_stem, 0) + 1
+                used_stems[base_stem] = stem_count
+                folder_name = (
+                    base_stem if stem_count == 1 else f"{base_stem}_{stem_count}"
+                )
+
+                slice_start = int(100 * idx / n_files)
+                slice_end = int(100 * (idx + 1) / n_files)
+                slice_mid = slice_start + max(1, (slice_end - slice_start) // 2)
+                prefix = f"[{idx + 1}/{n_files}] {orig_name}"
+
+                def _item_ext_progress(
+                    msg: str,
+                    pct: int,
+                    _s0: int = slice_start,
+                    _s1: int = slice_mid,
+                    _pfx: str = prefix,
+                ) -> None:
+                    span = max(0, _s1 - _s0)
+                    scaled = _s0 + int(max(0, min(100, int(pct))) * span / 100)
+                    update_progress(f"{_pfx}: {msg}", scaled)
+
+                def _item_trans_progress(
+                    msg: str,
+                    pct: int,
+                    _s0: int = slice_mid,
+                    _s1: int = slice_end,
+                    _pfx: str = prefix,
+                ) -> None:
+                    span = max(0, _s1 - _s0)
+                    scaled = _s0 + int(max(0, min(100, int(pct))) * span / 100)
+                    update_progress(f"{_pfx}: {msg}", min(99, scaled))
+
+                jobs[job_id]["status"] = JobStatus.EXTRACTING
+                update_progress(f"{prefix}: Extracting...", slice_start)
+
+                item_ext_kwargs: dict[str, Any] = {
+                    "progress_callback": _item_ext_progress,
+                    "folder_name": folder_name,
+                    "use_ai_ocr": use_ai_ocr,
+                    "vision_model": vision_model,
+                    "source_lang": source_lang,
+                }
+                if _supports_kwarg(process_file, "cancel_check"):
+                    item_ext_kwargs["cancel_check"] = is_cancelled
+
+                doc_dir = process_file(src_path, batch_dir, **item_ext_kwargs)
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+                if not doc_dir:
+                    raise Exception(f"Extraction failed for {orig_name}")
+
+                if use_ai_ocr:
+                    _report_ocr_fallbacks(doc_dir, job_id, update_progress)
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+
+                jobs[job_id]["status"] = JobStatus.TRANSLATING
+                update_progress(f"{prefix}: Translating...", slice_mid)
+
+                item_trans_kwargs: dict[str, Any] = {
+                    "progress_callback": _item_trans_progress
+                }
+                if _supports_kwarg(process_folder, "cancel_check"):
+                    item_trans_kwargs["cancel_check"] = is_cancelled
+
+                process_folder(doc_dir, lang, model, **item_trans_kwargs)
+                if is_cancelled():
+                    _mark_cancelled()
+                    return
+
+                page_count = 0
+                input_json = Path(doc_dir) / "input_data.json"
+                if input_json.is_file():
+                    try:
+                        loaded = _json.loads(input_json.read_text(encoding="utf-8"))
+                        if isinstance(loaded, list):
+                            page_count = len(loaded)
+                    except Exception:
+                        page_count = 0
+
+                html_name = f"{Path(doc_dir).name}.html"
+                entries.append(
+                    {
+                        "filename": orig_name,
+                        "html_rel_path": f"{Path(doc_dir).name}/{html_name}",
+                        "page_count": page_count,
+                    }
+                )
+
+            if is_cancelled():
+                _mark_cancelled()
+                return
+
+            write_batch_index_html(batch_dir, entries, lang)
+            jobs[job_id]["result_path"] = str(batch_dir)
+            update_progress("All done!", 100)
+            jobs[job_id]["status"] = JobStatus.COMPLETED
+            jobs[job_id]["result_url"] = f"/view/{job_id}/index.html"
+            jobs[job_id]["stats"] = {"file_count": n_files, "merged": False}
+            upsert_job(jobs[job_id])
+            logger.info(f"Job {job_id}: Batch translation completed ({n_files} files)")
+
+        except Exception as e:
+            if is_cancelled():
+                logger.info(f"Job {job_id}: Cancelled during batch execution")
+                _mark_cancelled()
+                return
+            logger.error(f"Job {job_id} Failed: {e}", exc_info=True)
+            if job_id in jobs:
+                jobs[job_id]["status"] = JobStatus.FAILED
+                jobs[job_id]["message"] = f"Error: {str(e)}"
+                upsert_job(jobs[job_id])
+        finally:
+            _cancel_requested.discard(job_id)
+            for src_path, _ in file_items:
+                _safe_cleanup_upload(src_path)
+
+
+def run_batch_conversion(
+    job_id: str,
+    file_items: list[tuple[Path, str]],
+    target_size_str: str,
+    output_root: Path | None = None,
+    output_format: str = "pdf",
+    merge: bool = False,
+) -> None:
+    """Background task to run multi-file separate or merged conversion."""
+
+    def is_cancelled() -> bool:
+        return (
+            job_id in _cancel_requested
+            or jobs.get(job_id, {}).get("status") == JobStatus.CANCELLED
+        )
+
+    def _mark_cancelled() -> None:
+        _cancel_requested.discard(job_id)
+        if job_id in jobs:
+            jobs[job_id]["status"] = JobStatus.CANCELLED
+            jobs[job_id]["message"] = "Job cancelled"
+            upsert_job(jobs[job_id])
+
+    with _JOB_SEMAPHORE:
+        try:
+            if is_cancelled():
+                _mark_cancelled()
+                return
+
+            _ensure_runtime_dirs()
+            effective_output_root = (
+                output_root if output_root is not None else OUTPUT_DIR
+            )
+            effective_output_root.mkdir(parents=True, exist_ok=True)
+
+            def update_progress(msg: str, percent: int) -> None:
+                if is_cancelled():
+                    return
+                if job_id in jobs:
+                    jobs[job_id]["message"] = msg
+                    jobs[job_id]["progress"] = percent
+                    upsert_job(jobs[job_id])
+
+            jobs[job_id]["status"] = JobStatus.COMPRESSING
+            update_progress("Starting conversion...", 10)
+
+            try:
+                target_bytes = parse_size(target_size_str)
+            except ValueError as e:
+                raise Exception(f"Invalid target size: {e}")
+
+            fmt = (
+                output_format if output_format.startswith(".") else f".{output_format}"
+            )
+            first_stem = _sanitize_filename(Path(file_items[0][1]).stem) or "document"
+
+            if merge:
+                update_progress("Merging and compressing...", 30)
+                merged_out = effective_output_root / f"{first_stem}_merged{fmt}"
+                result = merge_and_compress_files(
+                    [str(p) for p, _ in file_items],
+                    str(merged_out),
+                    target_bytes,
+                    cancel_check=is_cancelled,
+                )
+            elif len(file_items) == 1:
+                update_progress("Compressing...", 50)
+                single_out = effective_output_root / f"{first_stem}_compressed{fmt}"
+                result = compress_file(
+                    str(file_items[0][0]),
+                    str(single_out),
+                    target_bytes,
+                )
+            else:
+                result = batch_compress_files(
+                    [(str(p), orig) for p, orig in file_items],
+                    str(effective_output_root),
+                    fmt,
+                    target_bytes,
+                    zip_stem=first_stem,
+                    cancel_check=is_cancelled,
+                    progress_cb=update_progress,
+                )
+
+            if is_cancelled():
+                _mark_cancelled()
+                return
+
+            actual_output = Path(result["output_path"])
+            update_progress("All done!", 100)
+            jobs[job_id]["status"] = JobStatus.COMPLETED
+            jobs[job_id]["result_path"] = str(actual_output)
+            jobs[job_id]["result_url"] = f"/view_file/{job_id}/{actual_output.name}"
+            jobs[job_id]["stats"] = {
+                "original": format_size(result["original_size"]),
+                "compressed": format_size(result["compressed_size"]),
+                "reduction": (
+                    f"{(1 - result['compressed_size'] / result['original_size']) * 100:.1f}%"
+                    if result["original_size"] > 0
+                    else "0%"
+                ),
+                "file_count": len(file_items),
+                "merged": bool(merge),
+            }
+            upsert_job(jobs[job_id])
+            logger.info(
+                f"Job {job_id}: Batch conversion completed ({len(file_items)} files)"
+            )
+
+        except InterruptedError:
+            logger.info(f"Job {job_id}: Cancelled during batch conversion")
+            _mark_cancelled()
+            return
+        except Exception as e:
+            if is_cancelled():
+                logger.info(f"Job {job_id}: Cancelled during batch conversion")
+                _mark_cancelled()
+                return
+            logger.error(f"Job {job_id} Failed: {e}", exc_info=True)
+            if job_id in jobs:
+                jobs[job_id]["status"] = JobStatus.FAILED
+                jobs[job_id]["message"] = f"Error: {str(e)}"
+                upsert_job(jobs[job_id])
+        finally:
+            _cancel_requested.discard(job_id)
+            for src_path, _ in file_items:
+                _safe_cleanup_upload(src_path)
 
 
 def run_conversion(
@@ -993,25 +1438,32 @@ def _resolve_output_root(output_path: Optional[str], default_subdir: str) -> Pat
     return output_root
 
 
-@app.post("/process")
-def start_process(
-    filename: str,
-    saved_path: str,
-    lang: str,
-    model: str,
-    background_tasks: BackgroundTasks,
-    output_path: Optional[str] = None,
-    use_ai_ocr: bool = False,
-    vision_model: str = "glm-ocr:latest",
-    source_lang: str = "auto",  # F5.9
-):
-    """Start the translation pipeline."""
-    job_id = str(uuid.uuid4())
+class BatchFileItem(BaseModel):
+    filename: str
+    saved_path: str
 
-    # --- File validation ---
-    src_path = _validate_source_file(saved_path)
 
-    # Vision model validation
+class BatchProcessRequest(BaseModel):
+    files: list[BatchFileItem]
+    lang: str
+    model: str
+    output_path: Optional[str] = None
+    use_ai_ocr: bool = False
+    vision_model: str = "glm-ocr:latest"
+    source_lang: str = "auto"
+    merge: bool = False
+
+
+class BatchConvertRequest(BaseModel):
+    files: list[BatchFileItem]
+    target_size: str
+    output_format: str
+    output_path: Optional[str] = None
+    merge: bool = False
+
+
+def _validate_translation_models(model: str, vision_model: str) -> None:
+    """Validate vision OCR model and log translation/memory advisories."""
     vision_name_lower = vision_model.lower()
     _vision_ok = any(kw in vision_name_lower for kw in _VISION_KEYWORDS)
     if not _vision_ok:
@@ -1047,6 +1499,28 @@ def start_process(
             ram_gb,
         )
 
+
+@app.post("/process")
+def start_process(
+    filename: str,
+    saved_path: str,
+    lang: str,
+    model: str,
+    background_tasks: BackgroundTasks,
+    output_path: Optional[str] = None,
+    use_ai_ocr: bool = False,
+    vision_model: str = "glm-ocr:latest",
+    source_lang: str = "auto",  # F5.9
+):
+    """Start the translation pipeline."""
+    job_id = str(uuid.uuid4())
+
+    # --- File validation ---
+    src_path = _validate_source_file(saved_path)
+
+    # Vision & translation model validation
+    _validate_translation_models(model, vision_model)
+
     # --- Determine Output Root ---
     output_root = _resolve_output_root(output_path, "Loctran_Translations")
 
@@ -1079,6 +1553,61 @@ def start_process(
     )
 
     logger.info(f"Queued translation job {job_id} for {filename}")
+    return {"job_id": job_id}
+
+
+@app.post("/process/batch")
+def start_batch_process(
+    req: BatchProcessRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Start a multi-file separate or merged translation job."""
+    if not req.files:
+        raise HTTPException(400, "At least one file is required")
+    if len(req.files) > 50:
+        raise HTTPException(400, "Maximum 50 files per batch")
+
+    validated_items: list[tuple[Path, str]] = [
+        (_validate_source_file(item.saved_path), item.filename) for item in req.files
+    ]
+    _validate_translation_models(req.model, req.vision_model)
+    output_root = _resolve_output_root(req.output_path, "Loctran_Translations")
+
+    job_id = str(uuid.uuid4())
+    display_name = (
+        req.files[0].filename if len(req.files) == 1 else f"{len(req.files)} files"
+    )
+    msg = f"Queued (Saving to {output_root})"
+
+    jobs[job_id] = {
+        "id": job_id,
+        "job_type": "translate",
+        "filename": display_name,
+        "status": JobStatus.QUEUED,
+        "progress": 0,
+        "message": msg,
+        "result_url": None,
+        "result_path": None,
+        "created_at": time.time(),
+    }
+    upsert_job(jobs[job_id])
+
+    background_tasks.add_task(
+        run_batch_pipeline,
+        job_id,
+        validated_items,
+        req.lang,
+        req.model,
+        output_root,
+        req.use_ai_ocr,
+        req.vision_model,
+        req.source_lang,
+        req.merge,
+    )
+
+    logger.info(
+        f"Queued batch translation job {job_id} ({len(req.files)} files, merge={req.merge})"
+    )
     return {"job_id": job_id}
 
 
@@ -1126,6 +1655,66 @@ def start_conversion(
     )
 
     logger.info(f"Queued conversion job {job_id} for {filename}")
+    return {"job_id": job_id}
+
+
+@app.post("/convert/batch")
+def start_batch_conversion(
+    req: BatchConvertRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Start a multi-file separate or merged conversion job."""
+    if not req.files:
+        raise HTTPException(400, "At least one file is required")
+    if len(req.files) > 50:
+        raise HTTPException(400, "Maximum 50 files per batch")
+
+    validated_items: list[tuple[Path, str]] = []
+    for item in req.files:
+        src_path = _validate_source_file(item.saved_path)
+        if (
+            Path(item.filename).suffix.lower() == ".txt"
+            or src_path.suffix.lower() == ".txt"
+        ):
+            raise HTTPException(
+                400, "Text (.txt) files cannot be converted in Converter"
+            )
+        validated_items.append((src_path, item.filename))
+
+    output_root = _resolve_output_root(req.output_path, "Loctran_Conversions")
+
+    job_id = str(uuid.uuid4())
+    display_name = (
+        req.files[0].filename if len(req.files) == 1 else f"{len(req.files)} files"
+    )
+    msg = f"Queued (Saving to {output_root})"
+
+    jobs[job_id] = {
+        "id": job_id,
+        "job_type": "convert",
+        "filename": display_name,
+        "status": JobStatus.QUEUED,
+        "progress": 0,
+        "message": msg,
+        "result_url": None,
+        "result_path": None,
+        "created_at": time.time(),
+    }
+    upsert_job(jobs[job_id])
+
+    background_tasks.add_task(
+        run_batch_conversion,
+        job_id,
+        validated_items,
+        req.target_size,
+        output_root,
+        req.output_format,
+        req.merge,
+    )
+
+    logger.info(
+        f"Queued batch conversion job {job_id} ({len(req.files)} files, merge={req.merge})"
+    )
     return {"job_id": job_id}
 
 
@@ -1480,6 +2069,19 @@ def build_server(host: str = "127.0.0.1", port: int = 8000) -> uvicorn.Server:
     )
     _server_instance = uvicorn.Server(config)
     return _server_instance
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def get_favicon() -> FileResponse:
+    """Serve app icon at /favicon.ico so standalone reports never log 404."""
+    static_dir = Path(__file__).parent / "static"
+    png_icon = static_dir / "logo.png"
+    if png_icon.is_file():
+        return FileResponse(png_icon, media_type="image/png")
+    svg_icon = static_dir / "logo-mark.svg"
+    if svg_icon.is_file():
+        return FileResponse(svg_icon, media_type="image/svg+xml")
+    raise HTTPException(404, "Favicon not found")
 
 
 # Mount static files

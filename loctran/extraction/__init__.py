@@ -43,6 +43,7 @@ from loctran.extract import (  # noqa: E402
     merge_words,
     ocr_with_ollama,
     process_file,
+    process_files_merged,
     process_individual_segment,
     process_page,
     rasterize_pdf,
@@ -83,5 +84,6 @@ __all__ = [
     "_process_text_file",
     "detect_langs",
     "process_file",
+    "process_files_merged",
     "process_page",
 ]

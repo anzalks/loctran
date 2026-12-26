@@ -27,7 +27,7 @@ Full documentation, configuration tables, security architecture, and Python API 
 | Single-pass hOCR and dark/bilingual OCR handling | Extracts words and line heights in one Tesseract hOCR pass with dark-background normalization, bilingual `<script>+eng` OSD pairing, `+`-combined multi-pack support (`--source-lang hi+ta`), and optional Ollama Vision OCR (`glm-ocr`) for curved seals, calligraphy, or handwriting |
 | Model-aware local translation via Ollama | Routes `translategemma` tags through single-turn passage prompts and general chat models through repaired JSON batches |
 | Layout-preserving HTML overlay output | Positions translated boxes over source page images with perimeter background color sampling, proportional CJK character distribution, and DOM font fitting |
-| Local Web UI (Translator and Converter) | Provides a 3-way `Light / Dark / System` appearance control, 4-stage live progress, cooperative cancellation, byte-budget PDF/image compression, and multi-page PDF-to-image `.zip` export |
+| Local Web UI (Translator and Converter) | Supports 1 to 50 queued files (separate batching by default or one-click merge), 3-way `Light / Dark / System` appearance, 4-stage live progress, cooperative cancellation, byte-budget PDF/image/image-to-PDF compression, and multi-page or batch `.zip` export |
 | Strict local security boundary | Enforces `$LOCTRAN_HOME/uploads` path confinement, same-origin Cross-Site Request Forgery (CSRF) checks, and a `script-src 'self'` Content Security Policy (CSP) |
 
 ---
@@ -60,11 +60,12 @@ loctran
 # Opens Web UI at http://127.0.0.1:8000
 ```
 
-Translate a single file or an entire folder from the terminal:
+Translate or convert single files, multi-file batches, or merged documents from the terminal:
 
 ```bash
 loctran translate document.pdf --lang French --source-lang en
-loctran translate ./scans --lang English --source-lang de --output ./translated
+loctran translate cover.png report.pdf --lang English --merge
+loctran convert scan1.jpg scan2.jpg --merge --size 1.5MB --format pdf
 ```
 
 ---
@@ -122,8 +123,8 @@ loctran serve
 ```
 
 - **Appearance**: Switch between `Light`, `Dark`, and `System` in the top toolbar (persisted in `localStorage`, defaulting to `System` with live OS color-scheme tracking).
-- **Translator**: Upload `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files up to 50 MB, select source language (`auto` or 26 explicit ISO language codes) and target language, toggle **Use Vision Model for OCR** (`glm-ocr`) for complex layouts, monitor the 4-stage pipeline telemetry bar, cancel running jobs cooperatively at any stage, and open the resulting HTML overlay report (**View Report In Browser**).
-- **Converter**: Compress PDFs or images toward a target byte budget (`KB` or `MB`), convert JPG/PNG scans into PDFs, or export PDF pages to JPG/PNG images (packaged automatically as `<stem>_compressed_pages.zip` when the PDF has more than 1 page).
+- **Translator**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files (up to 50 MB each) with drag-and-drop append and up/down reordering, translate files separately by default into a navigable batch `index.html` report or enable **Merge files into one document** for one continuous report, select source language (`auto` or 26 explicit ISO codes) and target language, toggle **Use Vision Model for OCR** (`glm-ocr`) for complex layouts, and cancel running jobs cooperatively at any stage.
+- **Converter**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, or `.png` files, compress PDFs, images, or EXIF-normalized image-to-PDF conversions toward a target byte budget (`KB` or `MB`), convert files separately by default (`<first_stem>_converted_batch.zip` plus unpacked outputs) or enable **Merge files into one PDF** to combine queued files in order within your byte budget, and export multi-page PDFs to images (`<stem>_compressed_pages.zip`).
 
 ---
 
@@ -134,7 +135,8 @@ Usage: loctran [--version] [--debug] COMMAND [ARGS]...
 
 Commands:
   serve      Run the local web UI server.
-  translate  Translate a file or folder using local OCR + Ollama.
+  translate  Translate one or more files or folders using local OCR + Ollama.
+  convert    Compress or convert PDFs and images locally.
   doctor     Run environment diagnostics for dependencies and models.
 ```
 
@@ -145,31 +147,40 @@ Commands:
 - `--desktop / --no-desktop`: Auto-shutdown 30 seconds after the last browser tab disconnects (default `--desktop`).
 - `--no-browser`: Start the server without opening a browser window.
 
-### `loctran translate INPUT_PATH` Options
+### `loctran translate INPUT_PATH...` Options
 
-- `INPUT_PATH`: Single file or folder containing `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files.
+- `INPUT_PATH...`: One or more files or folders containing `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files.
 - `--lang TEXT`: Target translation language (default `English` from `config.toml`).
 - `--source-lang TEXT`: Source language ISO code, name, or `+`-joined multi-pack code for OCR (default `auto`, e.g. `fr`, `zh-cn`, `hi+ta`).
 - `--model TEXT`: Ollama translation model tag (default `translategemma:4b`).
 - `--ocr-model TEXT`: Ollama vision OCR model tag used with `--use-ai-ocr` (default `glm-ocr`).
-- `--output PATH`: Output directory for generated `<stem>/` folders (default `outputs/` next to the input file, or inside the input directory).
+- `--output PATH`: Output directory for generated `<stem>/` folders (default `outputs/` next to the first input file, or inside the input directory).
 - `--batch-size INTEGER`: Maximum segments per LLM batch call (default `5`).
+- `--merge`: Combine multiple input files in argument order into a single `<first_stem>_merged/` report.
 - `--extract-only`: Run rasterization and OCR extraction without translation.
 - `--force-ocr`: Ignore embedded PDF digital text and force OCR across all pages.
 - `--use-ai-ocr`: Route OCR extraction through the Ollama vision model (`--ocr-model`).
+
+### `loctran convert INPUT_PATHS...` Options
+
+- `INPUT_PATHS...`: One or more `.pdf`, `.jpg`, `.jpeg`, or `.png` files (or folders containing them).
+- `--size TEXT`: Target maximum byte budget per file, or for the combined file when `--merge` is set (default `1MB`).
+- `--format [pdf|jpg|png]`: Output file format (default `pdf`).
+- `--merge`: Merge multiple PDFs and images in argument order into one compressed output file.
+- `--output PATH`: Output directory for converted files and batch `.zip` archives (default `outputs/` beside the first input).
 
 ```bash
 # Translate a French report to Spanish with the 12B TranslateGemma model
 loctran translate report.pdf --lang Spanish --source-lang fr --model translategemma:12b
 
+# Merge and translate multiple mixed-format inputs into one continuous report
+loctran translate intro.pdf page2.png notes.txt --lang English --merge
+
 # Translate a scanned PDF using Ollama Vision OCR
 loctran translate scan.pdf --lang English --force-ocr --use-ai-ocr --ocr-model glm-ocr
 
-# Translate an entire directory of documents with smaller batches
-loctran translate ./papers --lang German --batch-size 3 --output ./papers_de
-
-# Extract OCR text and page images without translation
-loctran translate scan.pdf --extract-only --output ~/Desktop/extracted
+# Merge multiple scans and PDFs into one PDF compressed under 2 MB
+loctran convert receipt1.jpg receipt2.png summary.pdf --merge --size 2MB --output ./merged
 ```
 
 ### Key Environment Variables

@@ -279,5 +279,199 @@ class TestCliEntry:
         assert callable(cli_mod._resolve_write_defaults())
         assert callable(cli_mod._resolve_load_settings())
         assert callable(cli_mod._resolve_process_file())
+        assert callable(cli_mod._resolve_process_files_merged())
         assert callable(cli_mod._resolve_process_folder())
         assert callable(cli_mod._resolve_run_doctor())
+        assert callable(cli_mod._resolve_compress_file())
+        assert callable(cli_mod._resolve_batch_compress_files())
+        assert callable(cli_mod._resolve_merge_and_compress_files())
+
+    def test_translate_multi_file_paths_separate_and_merge_modes(self, tmp_path):
+        from loctran.cli import _run_translate, cli_entry
+
+        f1 = tmp_path / "one.pdf"
+        f2 = tmp_path / "two.png"
+        f1.write_bytes(b"%PDF-1.4")
+        f2.write_bytes(b"\x89PNG\r\n\x1a\n")
+        out_dir = tmp_path / "out_multi"
+
+        # Empty input sequence returns 1
+        assert (
+            _run_translate(
+                [],
+                "French",
+                "translategemma:4b",
+                "glm-ocr:latest",
+                None,
+                5,
+                False,
+                False,
+                False,
+            )
+            == 1
+        )
+
+        # 1. Multi-file separate CLI invocation (default --merge off)
+        seen_separate: list[str] = []
+
+        def _fake_pf(target, out_base, **_kw):
+            seen_separate.append(Path(target).name)
+            d = Path(out_base) / Path(target).stem
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+
+        runner = CliRunner()
+        with (
+            patch("loctran.cli.process_file", side_effect=_fake_pf),
+            patch("loctran.cli.process_folder") as mock_pfold,
+        ):
+            res_sep = runner.invoke(
+                cli_entry,
+                ["translate", str(f1), str(f2), "--output", str(out_dir)],
+            )
+        assert res_sep.exit_code == 0
+        assert seen_separate == ["one.pdf", "two.png"]
+        assert mock_pfold.call_count == 2
+
+        # 2. Multi-file --merge CLI invocation
+        merged_doc_dir = out_dir / "one_merged"
+        merged_doc_dir.mkdir(parents=True, exist_ok=True)
+        with (
+            patch(
+                "loctran.cli.process_files_merged", return_value=merged_doc_dir
+            ) as mock_pfm,
+            patch("loctran.cli.process_folder") as mock_pfold_m,
+        ):
+            res_merge = runner.invoke(
+                cli_entry,
+                [
+                    "translate",
+                    str(f1),
+                    str(f2),
+                    "--merge",
+                    "--output",
+                    str(out_dir),
+                ],
+            )
+        assert res_merge.exit_code == 0
+        mock_pfm.assert_called_once()
+        passed_targets = mock_pfm.call_args[0][0]
+        assert [Path(p).name for p in passed_targets] == ["one.pdf", "two.png"]
+        mock_pfold_m.assert_called_once()
+
+        # 3. --merge failure exits 1
+        with patch("loctran.cli.process_files_merged", return_value=None):
+            res_mfail = runner.invoke(
+                cli_entry, ["translate", str(f1), str(f2), "--merge"]
+            )
+        assert res_mfail.exit_code == 1
+
+    def test_convert_command_single_batch_merge_and_error_paths(self, tmp_path):
+        import zipfile
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.cli import _run_convert, cli_entry
+
+        img1 = tmp_path / "page1.jpg"
+        img2 = tmp_path / "page2.png"
+        PILImage.new("RGB", (90, 120), (100, 150, 200)).save(str(img1), "JPEG")
+        PILImage.new("RGB", (110, 140), (200, 140, 90)).save(str(img2), "PNG")
+
+        runner = CliRunner()
+
+        # 1. Single file convert -> PDF
+        out_single = tmp_path / "conv_single"
+        r1 = runner.invoke(
+            cli_entry,
+            [
+                "convert",
+                str(img1),
+                "--size",
+                "500KB",
+                "--format",
+                "pdf",
+                "--output",
+                str(out_single),
+            ],
+        )
+        assert r1.exit_code == 0
+        assert (out_single / "page1_compressed.pdf").read_bytes()[:4] == b"%PDF"
+
+        # 2. Multi-file separate convert -> batch ZIP + unpacked files
+        out_sep = tmp_path / "conv_sep"
+        r2 = runner.invoke(
+            cli_entry,
+            [
+                "convert",
+                str(img1),
+                str(img2),
+                "--size",
+                "500KB",
+                "--format",
+                "pdf",
+                "--output",
+                str(out_sep),
+            ],
+        )
+        assert r2.exit_code == 0
+        batch_zip = out_sep / "page1_converted_batch.zip"
+        assert batch_zip.is_file()
+        with zipfile.ZipFile(batch_zip, "r") as zf:
+            assert set(zf.namelist()) == {
+                "page1_compressed.pdf",
+                "page2_compressed.pdf",
+            }
+
+        # 3. Multi-file --merge convert -> single merged 2-page PDF
+        out_merge = tmp_path / "conv_merge"
+        r3 = runner.invoke(
+            cli_entry,
+            [
+                "convert",
+                str(img1),
+                str(img2),
+                "--merge",
+                "--size",
+                "1MB",
+                "--format",
+                "pdf",
+                "--output",
+                str(out_merge),
+            ],
+        )
+        assert r3.exit_code == 0
+        merged_pdf = out_merge / "page1_merged.pdf"
+        assert merged_pdf.is_file()
+        doc = pdfium.PdfDocument(str(merged_pdf))
+        try:
+            assert len(doc) == 2
+        finally:
+            doc.close()
+
+        # 4. Directory input + error branches (empty dir, .txt, bad size, unsupported ext)
+        folder = tmp_path / "img_folder"
+        folder.mkdir()
+        PILImage.new("RGB", (50, 50), "white").save(str(folder / "only.png"), "PNG")
+        r_dir = runner.invoke(cli_entry, ["convert", str(folder)])
+        assert r_dir.exit_code == 0
+        assert (folder / "outputs" / "only_compressed.pdf").is_file()
+
+        empty_dir = tmp_path / "empty_conv"
+        empty_dir.mkdir()
+        assert runner.invoke(cli_entry, ["convert", str(empty_dir)]).exit_code == 1
+
+        txt_file = tmp_path / "note.txt"
+        txt_file.write_text("text", encoding="utf-8")
+        assert runner.invoke(cli_entry, ["convert", str(txt_file)]).exit_code == 1
+        assert (
+            runner.invoke(
+                cli_entry, ["convert", str(img1), "--size", "not_a_size"]
+            ).exit_code
+            == 1
+        )
+
+        bad_doc = tmp_path / "bad.docx"
+        bad_doc.write_bytes(b"PK")
+        assert _run_convert([], "1MB", "pdf") == 1
+        assert _run_convert(str(bad_doc), "1MB", "pdf") == 1

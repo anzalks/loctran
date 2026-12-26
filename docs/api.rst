@@ -6,19 +6,19 @@ This page documents the public Python modules, functions, settings models, and e
 Extraction (``loctran.extraction``)
 -----------------------------------
 
-Document rasterization, digital PDF character extraction, single-pass Tesseract hOCR, and Ollama vision OCR execution.
+Document rasterization, digital PDF character extraction, merged multi-file extraction, single-pass Tesseract hOCR, and Ollama vision OCR execution.
 
 .. automodule:: loctran.extraction
-   :members: process_file, process_page, rasterize_pdf, get_segments_hybrid, ocr_with_ollama, merge_words, process_individual_segment, check_dependencies
+   :members: process_file, process_files_merged, process_page, rasterize_pdf, get_segments_hybrid, ocr_with_ollama, merge_words, process_individual_segment, check_dependencies
    :undoc-members:
 
 Translation (``loctran.translate``)
 -----------------------------------
 
-Segment batching, TranslateGemma single-turn and chat JSON prompt routing, non-whitespace script redistribution, and cooperative cancellation.
+Segment batching, TranslateGemma single-turn and chat JSON prompt routing, non-whitespace script redistribution, separate batch index report generation, and cooperative cancellation.
 
 .. automodule:: loctran.translate
-   :members: check_ollama_connection, list_models, translate_segments, process_folder
+   :members: check_ollama_connection, list_models, translate_segments, process_folder, write_batch_index_html
 
 Overlay Rendering (``loctran.render``)
 --------------------------------------
@@ -31,10 +31,10 @@ Layout-preserving HTML overlay construction, background luminance sampling, and 
 Compression & Conversion (``loctran.server.compress``)
 ------------------------------------------------------
 
-Byte-budget PDF and image compression, image-to-PDF conversion, and multi-page PDF-to-image ``.zip`` packaging.
+Byte-budget PDF and image compression, EXIF-aware image-to-PDF conversion, multi-file separate batching, vector-preserving multi-file merge compression, and multi-page PDF-to-image ``.zip`` packaging.
 
 .. automodule:: loctran.server.compress
-   :members: parse_size, format_size, compress_pdf_safe, compress_image_to_size, compress_file
+   :members: parse_size, format_size, compress_pdf_safe, compress_image_to_size, compress_file, merge_and_compress_files, batch_compress_files
 
 Configuration (``loctran.config``)
 ----------------------------------

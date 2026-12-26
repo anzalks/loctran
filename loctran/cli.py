@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +22,14 @@ BATCH_SIZE = 5
 # ``loctran.cli.process_file`` (etc.) continue to work without importing heavy
 # libraries (PIL, pypdfium2, pydantic, langdetect) at CLI startup.
 process_file: Any = None
+process_files_merged: Any = None
 process_folder: Any = None
 run_doctor: Any = None
 load_settings: Any = None
 write_defaults: Any = None
+compress_file: Any = None
+batch_compress_files: Any = None
+merge_and_compress_files: Any = None
 
 
 def _resolve_write_defaults() -> Any:
@@ -51,6 +56,14 @@ def _resolve_process_file() -> Any:
     return _pf
 
 
+def _resolve_process_files_merged() -> Any:
+    if process_files_merged is not None:
+        return process_files_merged
+    from loctran.extraction import process_files_merged as _pfm
+
+    return _pfm
+
+
 def _resolve_process_folder() -> Any:
     if process_folder is not None:
         return process_folder
@@ -67,6 +80,30 @@ def _resolve_run_doctor() -> Any:
     return _rd
 
 
+def _resolve_compress_file() -> Any:
+    if compress_file is not None:
+        return compress_file
+    from loctran.server.compress import compress_file as _cf
+
+    return _cf
+
+
+def _resolve_batch_compress_files() -> Any:
+    if batch_compress_files is not None:
+        return batch_compress_files
+    from loctran.server.compress import batch_compress_files as _bcf
+
+    return _bcf
+
+
+def _resolve_merge_and_compress_files() -> Any:
+    if merge_and_compress_files is not None:
+        return merge_and_compress_files
+    from loctran.server.compress import merge_and_compress_files as _mcf
+
+    return _mcf
+
+
 def _wait_for_server(url: str, retries: int = 40, delay: float = 0.25) -> bool:
     """Wait for health endpoint to respond before opening the browser."""
     health_url = f"{url}/health"
@@ -80,10 +117,11 @@ def _wait_for_server(url: str, retries: int = 40, delay: float = 0.25) -> bool:
 
 
 _SUPPORTED_INPUT_EXTS: tuple[str, ...] = (".pdf", ".jpg", ".jpeg", ".png", ".txt")
+_SUPPORTED_CONVERT_EXTS: tuple[str, ...] = (".pdf", ".jpg", ".jpeg", ".png")
 
 
 def _run_translate(
-    input_path: str,
+    input_path: str | Sequence[str],
     lang: str,
     model: str,
     vision_model: str,
@@ -93,32 +131,67 @@ def _run_translate(
     force_ocr: bool,
     use_ai_ocr: bool,
     source_lang: str = "auto",
+    merge: bool = False,
 ) -> int:
-    """Run extraction and optional translation for a file or folder."""
-    resolved_input = Path(input_path).resolve()
+    """Run extraction and optional translation for one or more files or folders."""
+    if isinstance(input_path, (str, Path)):
+        raw_inputs = [Path(input_path).resolve()]
+    else:
+        raw_inputs = [Path(p).resolve() for p in input_path]
 
+    if not raw_inputs:
+        click.secho("At least one input path is required.", fg="red")
+        return 1
+
+    first_input = raw_inputs[0]
     if output:
         output_dir = Path(output).resolve()
-    elif resolved_input.is_file():
-        output_dir = resolved_input.parent / "outputs"
+    elif first_input.is_file():
+        output_dir = first_input.parent / "outputs"
     else:
-        output_dir = resolved_input / "outputs"
+        output_dir = first_input / "outputs"
 
-    if resolved_input.is_dir():
-        targets = sorted(
-            p
-            for p in resolved_input.iterdir()
-            if p.is_file() and p.suffix.lower() in _SUPPORTED_INPUT_EXTS
-        )
-        if not targets:
-            click.secho(
-                f"No supported files ({', '.join(_SUPPORTED_INPUT_EXTS)}) "
-                f"found in {resolved_input}.",
-                fg="red",
+    targets: list[Path] = []
+    for resolved_input in raw_inputs:
+        if resolved_input.is_dir():
+            dir_targets = sorted(
+                p
+                for p in resolved_input.iterdir()
+                if p.is_file() and p.suffix.lower() in _SUPPORTED_INPUT_EXTS
             )
+            targets.extend(dir_targets)
+        else:
+            targets.append(resolved_input)
+
+    if not targets:
+        click.secho(
+            f"No supported files ({', '.join(_SUPPORTED_INPUT_EXTS)}) "
+            f"found in {first_input}.",
+            fg="red",
+        )
+        return 1
+
+    if merge:
+        pfm_fn = _resolve_process_files_merged()
+        pfold_fn = _resolve_process_folder() if not extract_only else None
+        doc_dir = pfm_fn(
+            targets,
+            output_dir,
+            merged_name=f"{targets[0].stem}_merged",
+            force_ocr=force_ocr,
+            use_ai_ocr=use_ai_ocr,
+            vision_model=vision_model,
+            source_lang=source_lang,
+        )
+        if not doc_dir:
+            click.secho("Merged extraction failed. Aborting pipeline.", fg="red")
             return 1
-    else:
-        targets = [resolved_input]
+
+        if not extract_only and pfold_fn is not None:
+            pfold_fn(doc_dir, lang, model, batch_size=batch_size)
+
+        click.secho("Pipeline complete.", fg="green")
+        return 0
 
     pf_fn = _resolve_process_file()
     pfold_fn = _resolve_process_folder() if not extract_only else None
@@ -152,6 +225,114 @@ def _run_translate(
         return 1
 
     click.secho("Pipeline complete.", fg="green")
+    return 0
+
+
+def _run_convert(
+    input_paths: str | Sequence[str],
+    target_size: str = "1MB",
+    output_format: str = "pdf",
+    merge: bool = False,
+    output: str | None = None,
+) -> int:
+    """Run separate or merged document/image compression and format conversion."""
+    from loctran.server.compress import format_size, parse_size
+
+    if isinstance(input_paths, (str, Path)):
+        raw_inputs = [Path(input_paths).resolve()]
+    else:
+        raw_inputs = [Path(p).resolve() for p in input_paths]
+
+    if not raw_inputs:
+        click.secho("At least one input path is required.", fg="red")
+        return 1
+
+    try:
+        target_bytes = parse_size(target_size)
+    except ValueError as exc:
+        click.secho(f"Invalid target size {target_size!r}: {exc}", fg="red")
+        return 1
+
+    first_input = raw_inputs[0]
+    if output:
+        output_dir = Path(output).resolve()
+    elif first_input.is_file():
+        output_dir = first_input.parent / "outputs"
+    else:
+        output_dir = first_input / "outputs"
+
+    targets: list[Path] = []
+    for resolved_input in raw_inputs:
+        if resolved_input.is_dir():
+            targets.extend(
+                sorted(
+                    p
+                    for p in resolved_input.iterdir()
+                    if p.is_file() and p.suffix.lower() in _SUPPORTED_CONVERT_EXTS
+                )
+            )
+        else:
+            ext = resolved_input.suffix.lower()
+            if ext == ".txt":
+                click.secho(
+                    "Text (.txt) files cannot be converted in Converter.",
+                    fg="red",
+                )
+                return 1
+            if ext not in _SUPPORTED_CONVERT_EXTS:
+                click.secho(
+                    f"Unsupported format for Converter: {resolved_input.name}",
+                    fg="red",
+                )
+                return 1
+            targets.append(resolved_input)
+
+    if not targets:
+        click.secho(
+            f"No supported files ({', '.join(_SUPPORTED_CONVERT_EXTS)}) "
+            f"found in {first_input}.",
+            fg="red",
+        )
+        return 1
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fmt = (
+        output_format.lower()
+        if output_format.startswith(".")
+        else f".{output_format.lower()}"
+    )
+    first_stem = targets[0].stem or "document"
+
+    if merge:
+        out_file = output_dir / f"{first_stem}_merged{fmt}"
+        result = _resolve_merge_and_compress_files()(
+            [str(p) for p in targets],
+            str(out_file),
+            target_bytes,
+        )
+    elif len(targets) == 1:
+        out_file = output_dir / f"{first_stem}_compressed{fmt}"
+        result = _resolve_compress_file()(
+            str(targets[0]),
+            str(out_file),
+            target_bytes,
+        )
+    else:
+        result = _resolve_batch_compress_files()(
+            [(str(p), p.name) for p in targets],
+            str(output_dir),
+            fmt,
+            target_bytes,
+            zip_stem=first_stem,
+        )
+
+    actual_out = result.get("output_path", "")
+    orig_str = format_size(int(result.get("original_size", 0)))
+    comp_str = format_size(int(result.get("compressed_size", 0)))
+    click.secho(
+        f"Conversion complete: {actual_out} ({orig_str} -> {comp_str})",
+        fg="green",
+    )
     return 0
 
 
@@ -240,7 +421,12 @@ def serve(
 
 
 @cli_entry.command("translate")
-@click.argument("input_path", type=click.Path(exists=True, path_type=str))
+@click.argument(
+    "input_path",
+    nargs=-1,
+    required=True,
+    type=click.Path(exists=True, path_type=str),
+)
 @click.option("--lang", default=None, help="Target language.")
 @click.option(
     "--source-lang",
@@ -265,10 +451,15 @@ def serve(
 @click.option("--extract-only", is_flag=True, help="Run OCR/extraction only.")
 @click.option("--force-ocr", is_flag=True, help="Ignore digital text and force OCR.")
 @click.option("--use-ai-ocr", is_flag=True, help="Use AI OCR for extraction.")
+@click.option(
+    "--merge",
+    is_flag=True,
+    help="Merge multiple input files into a single translated report.",
+)
 @click.pass_context
 def translate_command(
     ctx: click.Context,
-    input_path: str,
+    input_path: tuple[str, ...],
     lang: str | None,
     source_lang: str,
     model: str | None,
@@ -278,8 +469,9 @@ def translate_command(
     extract_only: bool,
     force_ocr: bool,
     use_ai_ocr: bool,
+    merge: bool = False,
 ) -> None:
-    """Translate a file or folder using local OCR + Ollama."""
+    """Translate one or more files or folders using local OCR + Ollama."""
     settings = _resolve_load_settings()()
     resolved_lang = lang or settings.default_lang or DEFAULT_LANG
     settings_translation_model = getattr(settings, "translation_model", None)
@@ -296,9 +488,13 @@ def translate_command(
     resolved_ocr_model = ocr_model or settings.ocr_model
     resolved_batch_size = batch_size or settings.batch_size or BATCH_SIZE
 
+    normalized_input: str | Sequence[str] = (
+        input_path[0] if len(input_path) == 1 else input_path
+    )
+
     try:
         exit_code = _run_translate(
-            input_path=input_path,
+            input_path=normalized_input,
             lang=resolved_lang,
             model=resolved_model,
             vision_model=resolved_ocr_model,
@@ -308,11 +504,70 @@ def translate_command(
             force_ocr=force_ocr,
             use_ai_ocr=use_ai_ocr,
             source_lang=source_lang,
+            merge=merge,
         )
     except Exception as exc:
         if ctx.obj.get("debug"):
             raise
         raise click.ClickException(f"Translation failed: {exc}") from exc
+    raise SystemExit(exit_code)
+
+
+@cli_entry.command("convert")
+@click.argument(
+    "input_paths",
+    nargs=-1,
+    required=True,
+    type=click.Path(exists=True, path_type=str),
+)
+@click.option(
+    "--size",
+    "target_size",
+    default="1MB",
+    show_default=True,
+    help="Target maximum file size (e.g. 500KB, 1MB).",
+)
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["pdf", "jpg", "png"], case_sensitive=False),
+    default="pdf",
+    show_default=True,
+    help="Output file format.",
+)
+@click.option(
+    "--merge",
+    is_flag=True,
+    help="Merge multiple input files into one output file.",
+)
+@click.option(
+    "--output",
+    type=click.Path(path_type=str),
+    default=None,
+    help="Custom output directory.",
+)
+@click.pass_context
+def convert_command(
+    ctx: click.Context,
+    input_paths: tuple[str, ...],
+    target_size: str,
+    output_format: str,
+    merge: bool,
+    output: str | None,
+) -> None:
+    """Convert and compress one or more PDFs or images."""
+    try:
+        exit_code = _run_convert(
+            input_paths=input_paths,
+            target_size=target_size,
+            output_format=output_format,
+            merge=merge,
+            output=output,
+        )
+    except Exception as exc:
+        if ctx.obj.get("debug"):
+            raise
+        raise click.ClickException(f"Conversion failed: {exc}") from exc
     raise SystemExit(exit_code)
 
 

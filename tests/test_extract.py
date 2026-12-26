@@ -977,3 +977,127 @@ class TestProcessFileGuardsAndCancellation:
             )
 
         assert result is None
+
+
+class TestProcessFilesMerged:
+    def test_merges_pdf_image_and_txt_in_order_with_collision_and_guards(
+        self, tmp_path
+    ):
+        import json
+        from PIL import Image
+
+        import loctran.extract as ext
+        from loctran.extraction import process_files_merged as reexported_pfm
+
+        assert reexported_pfm is ext.process_files_merged
+
+        pdf_in = tmp_path / "part1.pdf"
+        pdf_in.write_bytes(b"%PDF-1.4\n" + b"0" * 64)
+        png_in = tmp_path / "part2.png"
+        Image.new("RGB", (80, 60), "white").save(png_in)
+        txt_in = tmp_path / "part3.txt"
+        txt_in.write_text("First text block.\n\nSecond text block.", encoding="utf-8")
+
+        fake_slide = tmp_path / "fake_raster_1.jpg"
+        Image.new("RGB", (100, 80), "white").save(fake_slide)
+
+        def _fake_rasterize(_pdf, img_dir, **_kw):
+            dst = Path(img_dir) / "slide_1.jpg"
+            dst.write_bytes(fake_slide.read_bytes())
+            return [str(dst)]
+
+        def _fake_process_page(task):
+            return {
+                "slide_num": task[2] + 1,
+                "segments": [
+                    {"text": f"Seg from {Path(task[0]).name}", "bbox": [1, 2, 30, 10]}
+                ],
+                "full_text": f"Seg from {Path(task[0]).name}",
+                "image_path": task[1],
+                "lang": "en",
+            }
+
+        out_base = tmp_path / "merged_outputs"
+        progress_events: list[tuple[str, int]] = []
+
+        with (
+            patch.object(ext, "_probe_pdf_digital_pages", return_value=(None, {})),
+            patch.object(ext, "rasterize_pdf", side_effect=_fake_rasterize),
+            patch.object(ext, "process_page", side_effect=_fake_process_page),
+        ):
+            doc_dir = reexported_pfm(
+                [pdf_in, png_in, txt_in],
+                out_base,
+                merged_name="combined_pack",
+                progress_callback=lambda m, p: progress_events.append((m, p)),
+            )
+            assert doc_dir is not None
+            assert doc_dir == out_base / "combined_pack"
+            assert progress_events and progress_events[-1][1] == 100
+
+            slides = json.loads(
+                (doc_dir / "input_data.json").read_text(encoding="utf-8")
+            )
+            assert len(slides) == 4
+            assert [s["slide_num"] for s in slides] == [1, 2, 3, 4]
+            assert [s["page"] for s in slides] == [1, 2, 3, 4]
+            assert [s["source_file"] for s in slides] == [
+                "part1.pdf",
+                "part2.png",
+                "part3.txt",
+                "part3.txt",
+            ]
+            assert Path(slides[0]["image_path"]).name == "slide_1.jpg"
+            assert Path(slides[0]["image_path"]).is_file()
+            assert Path(slides[1]["image_path"]).name == "slide_2.png"
+            assert Path(slides[1]["image_path"]).is_file()
+            assert slides[2]["image_path"] is None
+            assert slides[3]["image_path"] is None
+
+            # Second run into non-empty target directory appends timestamp suffix
+            doc_dir_2 = reexported_pfm(
+                [txt_in],
+                out_base,
+                merged_name="combined_pack",
+            )
+            assert doc_dir_2 is not None
+            assert doc_dir_2 != doc_dir
+            assert doc_dir_2.name.startswith("combined_pack_")
+
+            # source_names overrides UUID-prefixed staged filenames & strips traversal
+            staged_a = tmp_path / "e286ff24-1111_alpha.txt"
+            staged_b = tmp_path / "884f5adb-2222_bravo.txt"
+            staged_a.write_text("Alpha paragraph.", encoding="utf-8")
+            staged_b.write_text("Bravo paragraph.", encoding="utf-8")
+            named_dir = reexported_pfm(
+                [staged_a, staged_b],
+                out_base,
+                source_names=["../clean_alpha.txt", "clean_bravo.txt"],
+            )
+            assert named_dir is not None
+            assert named_dir.name == "clean_alpha_merged"
+            named_slides = json.loads(
+                (named_dir / "input_data.json").read_text(encoding="utf-8")
+            )
+            assert [s["source_file"] for s in named_slides] == [
+                "clean_alpha.txt",
+                "clean_bravo.txt",
+            ]
+            assert (
+                reexported_pfm(
+                    [staged_a, staged_b], out_base, source_names=["only_one.txt"]
+                )
+                is None
+            )
+
+        # Guard & cancellation branches
+        assert reexported_pfm([], out_base) is None
+        assert reexported_pfm([tmp_path / "missing.pdf"], out_base) is None
+        bad_ext = tmp_path / "unsupported.docx"
+        bad_ext.write_bytes(b"PK")
+        assert reexported_pfm([bad_ext], out_base) is None
+        assert reexported_pfm([txt_in], out_base, cancel_check=lambda: True) is None
+
+        empty_txt = tmp_path / "empty.txt"
+        empty_txt.write_text("   \n\n  ", encoding="utf-8")
+        assert reexported_pfm([empty_txt], out_base) is None

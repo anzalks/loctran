@@ -382,3 +382,239 @@ class TestBestEffortFallbackCopiesOriginal:
             assert dst.read_bytes() == original_content
         assert "original_size" in result
         assert "compressed_size" in result
+
+
+class TestMultiFileBatchAndMergeCompression:
+    @staticmethod
+    def _make_real_pdf(path: Path, size: tuple[int, int] = (120, 160)) -> Path:
+        from PIL import Image as PILImage
+
+        im = PILImage.new("RGB", size, color=(210, 220, 230))
+        im.save(str(path), "PDF", resolution=72.0)
+        im.close()
+        return path
+
+    @staticmethod
+    def _make_noisy_png(path: Path, w: int = 320, h: int = 320) -> Path:
+        from PIL import Image as PILImage
+
+        raw = bytes(((i * 73 + 19) % 256) for i in range(w * h * 3))
+        im = PILImage.frombytes("RGB", (w, h), raw)
+        im.save(str(path), "PNG")
+        im.close()
+        return path
+
+    def test_convert_image_to_pdf_target_size_and_exif_transpose(self, tmp_path):
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import _convert_image_to_pdf, compress_file
+
+        # 1. EXIF Orientation=6 (240x100 stored -> 100x240 upright) + lossless target_met
+        src_exif = tmp_path / "rotated.jpg"
+        im = PILImage.new("RGB", (240, 100), color=(90, 130, 170))
+        exif = im.getexif()
+        exif[0x0112] = 6
+        im.save(str(src_exif), "JPEG", exif=exif.tobytes())
+        im.close()
+
+        out_upright = tmp_path / "upright.pdf"
+        res_ok = _convert_image_to_pdf(
+            str(src_exif), str(out_upright), target_size=5 * 1024 * 1024
+        )
+        assert res_ok["target_met"] is True
+        assert res_ok["best_effort"] is False
+        doc = pdfium.PdfDocument(str(out_upright))
+        try:
+            pw, ph = doc[0].get_size()
+            assert pw < ph
+        finally:
+            doc.close()
+
+        # Palette transparency image -> white-composited RGB PDF
+        pal_png = tmp_path / "pal.png"
+        pal = PILImage.new("P", (32, 32))
+        pal.putpalette([i % 256 for i in range(768)])
+        pal.info["transparency"] = 0
+        pal.save(str(pal_png), "PNG")
+        pal.close()
+        out_pal = tmp_path / "pal.pdf"
+        assert compress_file(str(pal_png), str(out_pal), 1024 * 1024)["target_met"]
+
+        # 2. Target-size JPEG/scale search hits intermediate byte budget
+        noisy = self._make_noisy_png(tmp_path / "noisy.png", 260, 260)
+        unconstrained = tmp_path / "unconstrained.pdf"
+        res_full = _convert_image_to_pdf(str(noisy), str(unconstrained), None)
+        mid_budget = int(res_full["compressed_size"] * 0.45)
+
+        out_budget = tmp_path / "budget.pdf"
+        res_mid = compress_file(str(noisy), str(out_budget), target_size=mid_budget)
+        assert res_mid["target_met"] is True
+        assert res_mid["best_effort"] is False
+        assert res_mid["compressed_size"] <= mid_budget
+        assert out_budget.stat().st_size <= mid_budget
+
+        # 3. Hopeless 1-byte target falls back to smallest candidate (best_effort=True)
+        out_best = tmp_path / "best_effort.pdf"
+        res_best = _convert_image_to_pdf(str(noisy), str(out_best), target_size=1)
+        assert res_best["target_met"] is False
+        assert res_best["best_effort"] is True
+        assert out_best.read_bytes()[:4] == b"%PDF"
+
+        # 4. Unsupported .txt rejected by compress_file
+        bad_txt = tmp_path / "notes.txt"
+        bad_txt.write_text("hello", encoding="utf-8")
+        with pytest.raises(ValueError, match="Unsupported format"):
+            compress_file(str(bad_txt), str(tmp_path / "notes.pdf"), 1024)
+
+    def test_merge_and_compress_files_mixed_order_formats_and_errors(self, tmp_path):
+        import zipfile
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import merge_and_compress_files
+
+        p1 = self._make_real_pdf(tmp_path / "first.pdf", (110, 150))
+        p2 = tmp_path / "second.png"
+        PILImage.new("RGBA", (210, 170), (40, 90, 140, 180)).save(str(p2), "PNG")
+        p3 = tmp_path / "third.jpg"
+        PILImage.new("RGB", (310, 190), (200, 160, 120)).save(str(p3), "JPEG")
+
+        # 1. Lossless merge <= target_size preserves exact page count & order
+        merged_pdf = tmp_path / "out" / "merged_lossless.pdf"
+        res = merge_and_compress_files(
+            [str(p1), str(p2), str(p3)],
+            str(merged_pdf),
+            target_size=10 * 1024 * 1024,
+        )
+        assert res["target_met"] is True
+        assert res["best_effort"] is False
+        assert res["merged_count"] == 3
+        assert res["original_size"] == (
+            p1.stat().st_size + p2.stat().st_size + p3.stat().st_size
+        )
+        doc = pdfium.PdfDocument(str(merged_pdf))
+        try:
+            assert len(doc) == 3
+            widths = [round(doc[i].get_size()[0]) for i in range(3)]
+            assert widths == [110, 210, 310]
+        finally:
+            doc.close()
+
+        # 2. Compressed merge > target_size shrinks via compress_pdf_safe & cleans temp file
+        n1 = self._make_noisy_png(tmp_path / "n1.png", 240, 240)
+        n2 = self._make_noisy_png(tmp_path / "n2.png", 240, 240)
+        comp_out = tmp_path / "out" / "merged_comp.pdf"
+        res_comp = merge_and_compress_files(
+            [str(n1), str(n2)], str(comp_out), target_size=35_000
+        )
+        assert comp_out.is_file()
+        assert res_comp["merged_count"] == 2
+        assert res_comp["compressed_size"] == comp_out.stat().st_size
+        assert list((tmp_path / "out").glob(".loctran_merge_*")) == []
+
+        # 3. Merged export to .png produces multi-page ZIP
+        png_out = tmp_path / "out" / "merged_export.png"
+        res_png = merge_and_compress_files(
+            [str(p1), str(p2)], str(png_out), target_size=5 * 1024 * 1024
+        )
+        assert res_png["merged_count"] == 2
+        zip_out = Path(res_png["output_path"])
+        assert zip_out.name == "merged_export_pages.zip"
+        with zipfile.ZipFile(zip_out, "r") as zf:
+            assert len(zf.namelist()) == 2
+
+        # 4. Validation & cooperative cancellation
+        with pytest.raises(ValueError, match="No input files"):
+            merge_and_compress_files([], str(merged_pdf), 1024)
+
+        txt = tmp_path / "bad.txt"
+        txt.write_text("nope", encoding="utf-8")
+        with pytest.raises(ValueError, match="Unsupported format"):
+            merge_and_compress_files([str(p1), str(txt)], str(merged_pdf), 1024)
+
+        calls = [0]
+
+        def cancel_after_first() -> bool:
+            calls[0] += 1
+            return calls[0] >= 2
+
+        with pytest.raises(InterruptedError, match="Cancelled"):
+            merge_and_compress_files(
+                [str(p1), str(p2)],
+                str(tmp_path / "out" / "cancelled.pdf"),
+                1024 * 1024,
+                cancel_check=cancel_after_first,
+            )
+        assert list((tmp_path / "out").glob(".loctran_merge_*")) == []
+
+    def test_batch_compress_files_single_multi_dedup_progress_and_cancel(
+        self, tmp_path
+    ):
+        import zipfile
+        from PIL import Image as PILImage
+
+        from loctran.server.compress import batch_compress_files
+
+        with pytest.raises(ValueError, match="No input files"):
+            batch_compress_files([], str(tmp_path / "empty_out"), "pdf", 1024)
+
+        f1 = tmp_path / "src1" / "scan.jpg"
+        f2 = tmp_path / "src2" / "scan.jpg"
+        f3 = self._make_real_pdf(tmp_path / "report.pdf", (100, 100))
+        f1.parent.mkdir()
+        f2.parent.mkdir()
+        PILImage.new("RGB", (80, 80), (100, 150, 200)).save(str(f1), "JPEG")
+        PILImage.new("RGB", (90, 90), (200, 120, 80)).save(str(f2), "JPEG")
+
+        # 1. Single-file mode returns direct output dict (no batch zip)
+        single_dir = tmp_path / "single_out"
+        res_single = batch_compress_files(
+            [(str(f1), "scan.jpg")], str(single_dir), "pdf", 1024 * 1024
+        )
+        assert res_single["count"] == 1
+        assert Path(res_single["output_path"]).name == "scan_compressed.pdf"
+        assert len(res_single["output_files"]) == 1
+
+        # 2. Multi-file mode with duplicate basenames creates _2 suffix + ZIP + keeps unpacked
+        batch_dir = tmp_path / "batch_out"
+        progress_log: list[tuple[str, int]] = []
+        res_batch = batch_compress_files(
+            [
+                (str(f1), "scan.jpg"),
+                (str(f2), "scan.jpg"),
+                (str(f3), "report.pdf"),
+            ],
+            str(batch_dir),
+            "pdf",
+            1024 * 1024,
+            zip_stem="q4_pack",
+            progress_cb=lambda msg, pct: progress_log.append((msg, pct)),
+        )
+        assert res_batch["count"] == 3
+        assert len(progress_log) == 3
+        zip_path = Path(res_batch["output_path"])
+        assert zip_path.name == "q4_pack_converted_batch.zip"
+        assert zip_path.is_file()
+        assert res_batch["zip_size"] == zip_path.stat().st_size
+
+        # Both unpacked files and ZIP entries exist with deduplicated names
+        expected_names = {
+            "scan_compressed.pdf",
+            "scan_2_compressed.pdf",
+            "report_compressed.pdf",
+        }
+        for name in expected_names:
+            assert (batch_dir / name).is_file()
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            assert set(zf.namelist()) == expected_names
+
+        # 3. Cooperative cancellation raises InterruptedError
+        with pytest.raises(InterruptedError, match="Cancelled"):
+            batch_compress_files(
+                [(str(f1), "scan.jpg"), (str(f2), "scan.jpg")],
+                str(tmp_path / "cancel_out"),
+                ".pdf",
+                1024 * 1024,
+                cancel_check=lambda: True,
+            )

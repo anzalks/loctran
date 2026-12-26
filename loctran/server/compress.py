@@ -1,12 +1,17 @@
+from __future__ import annotations
+
 import io
 import logging
+import os
+import re
 import shutil
+import tempfile
 import zipfile
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, Callable, TypedDict
 
 import pypdfium2 as pdfium
-from PIL import Image
+from PIL import Image, ImageOps
 
 logger = logging.getLogger(__name__)
 
@@ -262,26 +267,128 @@ def _convert_pdf_to_images(input_path: str, output_path: str, target_size: int) 
     }
 
 
-def _convert_image_to_pdf(input_path: str, output_path: str) -> dict:
-    """F6.1: Convert image to a real PDF (not JPEG bytes with .pdf extension)."""
-    img: Image.Image = Image.open(input_path)
-    img = img.convert("RGB")
-    img.save(output_path, "PDF")
-    return {
-        "original_size": Path(input_path).stat().st_size,
-        "compressed_size": Path(output_path).stat().st_size,
-        "target_met": True,
-        "best_effort": False,
-        "output_path": str(output_path),
-    }
+_SUPPORTED_CONVERTER_EXTS = frozenset({".pdf", ".jpg", ".jpeg", ".png"})
 
 
-def compress_file(input_path: str, output_path: str, target_size: int) -> dict:
+def _to_upright_rgb(raw_img: Image.Image) -> Image.Image:
+    """Apply EXIF orientation transpose and convert image cleanly to RGB."""
+    transposed = ImageOps.exif_transpose(raw_img)
+    im = transposed if transposed is not None else raw_img
+    if im.mode == "P" and "transparency" in im.info:
+        im = im.convert("RGBA")
+    if im.mode in ("RGBA", "LA"):
+        alpha = im.getchannel("A")
+        bg = Image.new("RGB", im.size, (255, 255, 255))
+        bg.paste(im.convert("RGB"), mask=alpha)
+        return bg
+    return im.convert("RGB")
+
+
+def _convert_image_to_pdf(
+    input_path: str,
+    output_path: str,
+    target_size: int | None = None,
+) -> dict[str, Any]:
+    """F6.1: Convert image to a real PDF while enforcing *target_size* when set."""
+    original_size = Path(input_path).stat().st_size
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    with Image.open(input_path) as raw_img:
+        rgb_img = _to_upright_rgb(raw_img)
+
+    try:
+        init_buf = io.BytesIO()
+        rgb_img.save(init_buf, "PDF", resolution=72.0)
+        init_bytes = init_buf.getvalue()
+        init_size = len(init_bytes)
+
+        if target_size is None or init_size <= target_size:
+            with open(out_p, "wb") as f:
+                f.write(init_bytes)
+            return {
+                "original_size": original_size,
+                "compressed_size": init_size,
+                "target_met": True,
+                "best_effort": False,
+                "output_path": str(output_path),
+            }
+
+        orig_w, orig_h = rgb_img.size
+        best_bytes = init_bytes
+        best_size = init_size
+
+        for scale in (1.0, 0.85, 0.7, 0.55):
+            if scale < 1.0:
+                new_w = max(1, int(round(orig_w * scale)))
+                new_h = max(1, int(round(orig_h * scale)))
+                scaled_img = rgb_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                owns_scaled = True
+            else:
+                scaled_img = rgb_img
+                owns_scaled = False
+
+            try:
+                for quality in (85, 70, 50, 30):
+                    jpg_buf = io.BytesIO()
+                    scaled_img.save(jpg_buf, "JPEG", quality=quality, optimize=True)
+                    jpg_buf.seek(0)
+                    with Image.open(jpg_buf) as jpg_im:
+                        re_rgb = jpg_im.convert("RGB")
+                        pdf_buf = io.BytesIO()
+                        re_rgb.save(
+                            pdf_buf,
+                            "PDF",
+                            resolution=72.0 * scale,
+                            quality=quality,
+                            optimize=True,
+                        )
+                    cand_bytes = pdf_buf.getvalue()
+                    cand_size = len(cand_bytes)
+
+                    if cand_size < best_size:
+                        best_size = cand_size
+                        best_bytes = cand_bytes
+
+                    if cand_size <= target_size:
+                        with open(out_p, "wb") as f:
+                            f.write(cand_bytes)
+                        return {
+                            "original_size": original_size,
+                            "compressed_size": cand_size,
+                            "target_met": True,
+                            "best_effort": False,
+                            "output_path": str(output_path),
+                            "info": f"Scale {scale}x, Q{quality}",
+                        }
+            finally:
+                if owns_scaled:
+                    scaled_img.close()
+
+        with open(out_p, "wb") as f:
+            f.write(best_bytes)
+        return {
+            "original_size": original_size,
+            "compressed_size": best_size,
+            "target_met": False,
+            "best_effort": True,
+            "output_path": str(output_path),
+        }
+    finally:
+        rgb_img.close()
+
+
+def compress_file(
+    input_path: str, output_path: str, target_size: int
+) -> dict[str, Any]:
     """Main entry point."""
     in_p = Path(input_path)
     out_p = Path(output_path)
     in_ext = in_p.suffix.lower()
     out_ext = out_p.suffix.lower()
+
+    if in_ext not in _SUPPORTED_CONVERTER_EXTS:
+        raise ValueError(f"Unsupported format for Converter: {in_ext or '<none>'}")
 
     if in_ext == ".pdf" and out_ext == ".pdf":
         return compress_pdf_safe(input_path, output_path, target_size)
@@ -291,9 +398,216 @@ def compress_file(input_path: str, output_path: str, target_size: int) -> dict:
         return _convert_pdf_to_images(input_path, output_path, target_size)
 
     elif in_ext in (".jpg", ".jpeg", ".png") and out_ext == ".pdf":
-        # F6.1: proper image-to-PDF conversion
-        return _convert_image_to_pdf(input_path, output_path)
+        # F6.1: proper image-to-PDF conversion honouring target_size
+        return _convert_image_to_pdf(input_path, output_path, target_size)
 
     else:
         # F6.2: image-to-image (respects output extension)
         return compress_image_to_size(input_path, output_path, target_size)
+
+
+def merge_and_compress_files(
+    input_paths: list[str],
+    output_path: str,
+    target_size: int,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Merge PDFs and/or images in order into one document and compress to *target_size*."""
+    if not input_paths:
+        raise ValueError("No input files provided")
+
+    for p in input_paths:
+        ext = Path(p).suffix.lower()
+        if ext not in _SUPPORTED_CONVERTER_EXTS:
+            raise ValueError(
+                f"Unsupported format for Converter merge: {ext or '<none>'}"
+            )
+
+    original_size = sum(Path(p).stat().st_size for p in input_paths)
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_ext = out_p.suffix.lower()
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".loctran_merge_", suffix=".pdf", dir=str(out_p.parent)
+    )
+    os.close(fd)
+    tmp_pdf = Path(tmp_name)
+    dest_pdf: Any | None = None
+
+    try:
+        dest_pdf = pdfium.PdfDocument.new()
+        for p in input_paths:
+            if cancel_check and cancel_check():
+                raise InterruptedError("Cancelled")
+            ext = Path(p).suffix.lower()
+            if ext == ".pdf":
+                src_pdf = pdfium.PdfDocument(p)
+                try:
+                    dest_pdf.import_pages(src_pdf)
+                finally:
+                    if hasattr(src_pdf, "close"):
+                        src_pdf.close()
+            else:
+                with Image.open(p) as raw_img:
+                    rgb = _to_upright_rgb(raw_img)
+                try:
+                    pdf_buf = io.BytesIO()
+                    rgb.save(pdf_buf, "PDF", resolution=72.0)
+                    pdf_bytes = pdf_buf.getvalue()
+                finally:
+                    rgb.close()
+                img_pdf = pdfium.PdfDocument(pdf_bytes)
+                try:
+                    dest_pdf.import_pages(img_pdf)
+                finally:
+                    if hasattr(img_pdf, "close"):
+                        img_pdf.close()
+
+        if cancel_check and cancel_check():
+            raise InterruptedError("Cancelled")
+
+        dest_pdf.save(str(tmp_pdf))
+        if hasattr(dest_pdf, "close"):
+            dest_pdf.close()
+        dest_pdf = None
+
+        if out_ext in (".jpg", ".jpeg", ".png"):
+            res = _convert_pdf_to_images(str(tmp_pdf), output_path, target_size)
+            res["original_size"] = original_size
+            res["merged_count"] = len(input_paths)
+            return res
+
+        merged_raw_size = tmp_pdf.stat().st_size
+        if merged_raw_size <= target_size:
+            os.replace(tmp_pdf, out_p)
+            final_size = out_p.stat().st_size
+            return {
+                "original_size": original_size,
+                "compressed_size": final_size,
+                "target_met": True,
+                "best_effort": False,
+                "output_path": str(output_path),
+                "merged_count": len(input_paths),
+                "info": f"Merged {len(input_paths)} files losslessly",
+            }
+
+        res = compress_pdf_safe(str(tmp_pdf), output_path, target_size)
+        if not out_p.exists():
+            shutil.copy(str(tmp_pdf), str(out_p))
+        actual_written = Path(res.get("output_path", str(out_p)))
+        res["original_size"] = original_size
+        res["compressed_size"] = actual_written.stat().st_size
+        res["output_path"] = str(actual_written)
+        res["merged_count"] = len(input_paths)
+        return res
+    finally:
+        if dest_pdf is not None and hasattr(dest_pdf, "close"):
+            try:
+                dest_pdf.close()
+            except Exception:
+                pass
+        tmp_pdf.unlink(missing_ok=True)
+
+
+def _sanitize_stem(raw_name: str, fallback: str = "file") -> str:
+    """Sanitize a filename stem to safe filesystem characters."""
+    stem = Path(Path(raw_name).name).stem
+    cleaned = re.sub(r"[^A-Za-z0-9._\-]", "_", stem).strip("._")
+    return cleaned or fallback
+
+
+def batch_compress_files(
+    items: list[tuple[str, str]],
+    output_dir: str,
+    output_format: str,
+    target_size: int,
+    zip_stem: str = "batch",
+    cancel_check: Callable[[], bool] | None = None,
+    progress_cb: Callable[[str, int], None] | None = None,
+) -> dict[str, Any]:
+    """Convert/compress multiple files separately, bundling >=2 outputs into a ZIP."""
+    if not items:
+        raise ValueError("No input files provided")
+
+    fmt = (
+        output_format.lower()
+        if output_format.startswith(".")
+        else f".{output_format.lower()}"
+    )
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    produced: list[Path] = []
+    used_candidates: set[Path] = set()
+    total_orig = 0
+    total_comp = 0
+    all_met = True
+    any_best_effort = False
+    last_res: dict[str, Any] = {}
+    n_items = len(items)
+
+    for idx, (src_path, orig_name) in enumerate(items):
+        if cancel_check and cancel_check():
+            raise InterruptedError("Cancelled")
+
+        if progress_cb is not None:
+            pct = 10 + int(80 * idx / max(1, n_items))
+            progress_cb(f"Converting {idx + 1}/{n_items}: {orig_name}...", pct)
+
+        stem = _sanitize_stem(orig_name, fallback=f"file_{idx + 1}")
+        out_file = out_dir / f"{stem}_compressed{fmt}"
+        suffix_idx = 2
+        while (
+            out_file in used_candidates
+            or out_file.exists()
+            or (out_dir / f"{out_file.stem}_pages.zip").exists()
+        ):
+            out_file = out_dir / f"{stem}_{suffix_idx}_compressed{fmt}"
+            suffix_idx += 1
+        used_candidates.add(out_file)
+
+        res = compress_file(src_path, str(out_file), target_size)
+        actual_path = Path(res["output_path"])
+        produced.append(actual_path)
+        total_orig += int(res["original_size"])
+        total_comp += int(res["compressed_size"])
+        if not res.get("target_met", False):
+            all_met = False
+        if res.get("best_effort", False):
+            any_best_effort = True
+        last_res = res
+
+    if cancel_check and cancel_check():
+        raise InterruptedError("Cancelled")
+
+    if len(produced) == 1:
+        single_res = dict(last_res)
+        single_res["count"] = 1
+        single_res["output_files"] = [str(produced[0])]
+        return single_res
+
+    safe_zip_stem = _sanitize_stem(f"{zip_stem}.zip", fallback="batch")
+    zip_path = out_dir / f"{safe_zip_stem}_converted_batch.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        seen_arcnames: set[str] = set()
+        for p in produced:
+            arcname = p.name
+            if arcname in seen_arcnames:
+                k = 2
+                while f"{p.stem}_{k}{p.suffix}" in seen_arcnames:
+                    k += 1
+                arcname = f"{p.stem}_{k}{p.suffix}"
+            seen_arcnames.add(arcname)
+            zf.write(p, arcname)
+
+    return {
+        "original_size": total_orig,
+        "compressed_size": total_comp,
+        "zip_size": zip_path.stat().st_size,
+        "target_met": all_met,
+        "best_effort": any_best_effort,
+        "output_path": str(zip_path),
+        "output_files": [str(p) for p in produced],
+        "count": n_items,
+    }

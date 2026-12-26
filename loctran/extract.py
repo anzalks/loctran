@@ -14,6 +14,7 @@ import tempfile
 import time
 import traceback
 import unicodedata
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -3106,6 +3107,180 @@ def process_file(
     if progress_callback:
         progress_callback("Extraction complete.", 100)
     return doc_dir
+
+
+_SUPPORTED_MERGE_EXTS: tuple[str, ...] = (".pdf", ".jpg", ".jpeg", ".png", ".txt")
+
+
+def process_files_merged(
+    file_paths: Sequence[Path | str],
+    output_base_dir: Path | str,
+    merged_name: str | None = None,
+    force_ocr: bool = False,
+    use_ai_ocr: bool = False,
+    vision_model: str = "glm-ocr:latest",
+    progress_callback: Any = None,
+    source_lang: str = "auto",
+    cancel_check: Callable[[], bool] | None = None,
+    source_names: Sequence[str] | None = None,
+) -> Path | None:
+    """Extract multiple input files and merge their pages into one workspace.
+
+    Accepts 1+ ``.pdf``, ``.jpg``, ``.jpeg``, ``.png``, or ``.txt`` files in
+    exact order, extracts each into an isolated temporary folder, copies/renames
+    page images sequentially to ``images/slide_1.<ext> .. images/slide_K.<ext>``,
+    and writes a unified ``input_data.json`` ready for ``process_folder``.
+    """
+    paths = [Path(p) for p in file_paths]
+    if not paths:
+        logger.error("process_files_merged received no input files")
+        return None
+
+    if source_names is not None and len(source_names) != len(paths):
+        logger.error(
+            "source_names length (%d) does not match file_paths length (%d)",
+            len(source_names),
+            len(paths),
+        )
+        return None
+
+    display_names = [
+        (Path(source_names[i]).name or fp.name) if source_names is not None else fp.name
+        for i, fp in enumerate(paths)
+    ]
+
+    if cancel_check and cancel_check():
+        logger.info("Merged extraction cancelled before start")
+        return None
+
+    for fp in paths:
+        if not fp.is_file():
+            logger.error("Input path is not a file: %s", fp)
+            return None
+        if fp.suffix.lower() not in _SUPPORTED_MERGE_EXTS:
+            logger.error("Unsupported file type for merged extraction: %s", fp)
+            return None
+
+    out_base = Path(output_base_dir)
+    stage_root = Path(tempfile.mkdtemp(prefix="loctran_merge_"))
+    try:
+        total_files = len(paths)
+        staged_entries: list[tuple[str, dict[str, Any]]] = []
+
+        for idx, fp in enumerate(paths):
+            src_label = display_names[idx]
+            if cancel_check and cancel_check():
+                logger.info(
+                    "Merged extraction cancelled before file %d/%d",
+                    idx + 1,
+                    total_files,
+                )
+                return None
+
+            def _sub_progress(
+                msg: str,
+                pct: int,
+                _idx: int = idx,
+                _name: str = src_label,
+            ) -> None:
+                if progress_callback:
+                    clamped = max(0, min(100, int(pct)))
+                    scaled = int(((_idx * 100) + clamped) / total_files)
+                    progress_callback(
+                        f"[{_idx + 1}/{total_files}] {_name}: {msg}",
+                        min(99, scaled),
+                    )
+
+            part_base = stage_root / f"part_{idx:03d}"
+            part_base.mkdir(parents=True, exist_ok=True)
+            sub_doc = process_file(
+                fp,
+                part_base,
+                progress_callback=_sub_progress if progress_callback else None,
+                folder_name=f"doc_{idx:03d}",
+                use_ai_ocr=use_ai_ocr,
+                force_ocr=force_ocr,
+                vision_model=vision_model,
+                source_lang=source_lang,
+                cancel_check=cancel_check,
+            )
+
+            if cancel_check and cancel_check():
+                logger.info(
+                    "Merged extraction cancelled during file %d/%d",
+                    idx + 1,
+                    total_files,
+                )
+                return None
+
+            if sub_doc is None:
+                logger.warning("Extraction produced no output for %s", fp)
+                continue
+
+            sub_json = Path(sub_doc) / "input_data.json"
+            if not sub_json.is_file():
+                logger.warning("Missing input_data.json for %s", fp)
+                continue
+
+            with open(sub_json, encoding="utf-8") as jf:
+                slides = json.load(jf)
+            if isinstance(slides, list):
+                for slide in slides:
+                    if isinstance(slide, dict):
+                        staged_entries.append((src_label, dict(slide)))
+
+        if cancel_check and cancel_check():
+            return None
+
+        if not staged_entries:
+            logger.warning("Merged extraction produced zero pages")
+            return None
+
+        out_base.mkdir(parents=True, exist_ok=True)
+        raw_name = (
+            merged_name if merged_name else f"{Path(display_names[0]).stem}_merged"
+        )
+        safe_stem = _safe_stem(raw_name) or "merged"
+        doc_dir = out_base / safe_stem
+        if doc_dir.exists() and any(doc_dir.iterdir()):
+            safe_stem = f"{safe_stem}_{int(time.time())}"
+            doc_dir = out_base / safe_stem
+
+        img_dir = doc_dir / "images"
+        doc_dir.mkdir(parents=True, exist_ok=True)
+        img_dir.mkdir(parents=True, exist_ok=True)
+
+        merged_data: list[dict[str, Any]] = []
+        for page_num, (src_name, slide) in enumerate(staged_entries, start=1):
+            if cancel_check and cancel_check():
+                shutil.rmtree(doc_dir, ignore_errors=True)
+                return None
+
+            old_img = slide.get("image_path")
+            if isinstance(old_img, str) and old_img:
+                old_img_path = Path(old_img)
+                ext = old_img_path.suffix.lower() or ".jpg"
+                dest_img = img_dir / f"slide_{page_num}{ext}"
+                if old_img_path.is_file():
+                    shutil.copy2(old_img_path, dest_img)
+                slide["image_path"] = str(dest_img)
+            else:
+                slide["image_path"] = None
+
+            slide["slide_num"] = page_num
+            slide["page"] = page_num
+            slide["source_file"] = src_name
+            merged_data.append(slide)
+
+        json_path = doc_dir / "input_data.json"
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump(merged_data, f, indent=2, ensure_ascii=False)
+
+        if progress_callback:
+            progress_callback("Merged extraction complete.", 100)
+        return doc_dir
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
 
 
 def main() -> None:

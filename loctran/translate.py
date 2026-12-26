@@ -1745,6 +1745,255 @@ def process_folder(
             f.write("</body></html>\n")
 
 
+def write_batch_index_html(
+    batch_dir: Path,
+    entries: list[dict[str, Any]],
+    target_lang: str,
+) -> Path:
+    """Write a self-contained, XSS-safe index.html linking a separate-mode batch.
+
+    Args:
+        batch_dir: Root directory containing per-document translated subfolders.
+        entries: List of dicts with ``filename``, ``html_rel_path``, and ``page_count``.
+        target_lang: Target language display name.
+
+    Returns:
+        Path to the written ``batch_dir / "index.html"`` file.
+    """
+    batch_path = Path(batch_dir)
+    batch_path.mkdir(parents=True, exist_ok=True)
+    index_path = batch_path / "index.html"
+
+    safe_lang = _html.escape(str(target_lang or DEFAULT_LANG), quote=True)
+    doc_count = len(entries)
+    doc_noun = "document" if doc_count == 1 else "documents"
+    summary_text = f"{doc_count} {doc_noun} translated to {safe_lang}"
+
+    total_pages = 0
+    cards_html: list[str] = []
+    for idx, entry in enumerate(entries, start=1):
+        raw_name = str(entry.get("filename", f"Document {idx}"))
+        safe_name = _html.escape(raw_name, quote=True)
+
+        raw_rel = str(entry.get("html_rel_path", "")).strip().replace("\\", "/")
+        scheme_probe = re.sub(r"[\x00-\x20]+", "", raw_rel).lower()
+        first_seg = scheme_probe.split("/", 1)[0]
+        if not raw_rel or raw_rel.startswith("/") or ":" in first_seg:
+            safe_href = "#"
+        else:
+            safe_href = _html.escape(raw_rel, quote=True)
+
+        try:
+            n_pages = max(0, int(entry.get("page_count", 0) or 0))
+        except (TypeError, ValueError):
+            n_pages = 0
+        total_pages += n_pages
+        page_label = f"{n_pages} page" if n_pages == 1 else f"{n_pages} pages"
+
+        cards_html.append(
+            f'      <a class="doc-card" href="{safe_href}">\n'
+            f'        <span class="doc-index">{idx:02d}</span>\n'
+            '        <span class="doc-body">\n'
+            f'          <span class="doc-title">{safe_name}</span>\n'
+            f'          <span class="doc-meta">{page_label}</span>\n'
+            "        </span>\n"
+            '        <span class="doc-action">Open Report'
+            '<svg class="chevron" viewBox="0 0 16 16" aria-hidden="true">'
+            '<path d="M6 3.5L10.5 8 6 12.5" fill="none" stroke="currentColor" '
+            'stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+            "</svg></span>\n"
+            "      </a>"
+        )
+
+    total_page_label = (
+        f"{total_pages} total page"
+        if total_pages == 1
+        else f"{total_pages} total pages"
+    )
+    cards_block = (
+        "\n".join(cards_html)
+        if cards_html
+        else '      <div class="empty-state">No translated documents in this batch.</div>'
+    )
+
+    html_doc = (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '  <meta charset="UTF-8">\n'
+        '  <meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
+        f"  <title>Batch Translation Report — {safe_lang}</title>\n"
+        "  <style>\n"
+        "    :root {\n"
+        "      color-scheme: light dark;\n"
+        "      --bg: #F5F3F7;\n"
+        "      --surface: #FFFFFF;\n"
+        "      --surface-hover: #FAF9FC;\n"
+        "      --fg: #1D1B22;\n"
+        "      --fg-muted: #656070;\n"
+        "      --accent: #6B5A8E;\n"
+        "      --accent-soft: rgba(107, 90, 142, 0.10);\n"
+        "      --border: rgba(29, 27, 34, 0.12);\n"
+        "      --hairline: 1px;\n"
+        "    }\n"
+        "    @media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {\n"
+        "      :root { --hairline: 0.5px; }\n"
+        "    }\n"
+        "    @media (prefers-color-scheme: dark) {\n"
+        "      :root {\n"
+        "        --bg: #121016;\n"
+        "        --surface: #18151E;\n"
+        "        --surface-hover: #201C28;\n"
+        "        --fg: #ECE9F1;\n"
+        "        --fg-muted: #9D96AA;\n"
+        "        --accent: #9E8EC2;\n"
+        "        --accent-soft: rgba(158, 142, 194, 0.14);\n"
+        "        --border: rgba(255, 255, 255, 0.10);\n"
+        "      }\n"
+        "    }\n"
+        "    * { box-sizing: border-box; }\n"
+        "    body {\n"
+        "      margin: 0;\n"
+        "      padding: 48px 20px 64px;\n"
+        '      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", '
+        '"Segoe UI", system-ui, sans-serif;\n'
+        "      background: var(--bg);\n"
+        "      color: var(--fg);\n"
+        "      -webkit-font-smoothing: antialiased;\n"
+        "    }\n"
+        "    .wrap {\n"
+        "      max-width: 760px;\n"
+        "      margin: 0 auto;\n"
+        "    }\n"
+        "    .header {\n"
+        "      margin-bottom: 28px;\n"
+        "      padding-bottom: 20px;\n"
+        "      border-bottom: var(--hairline) solid var(--border);\n"
+        "    }\n"
+        "    .eyebrow {\n"
+        "      display: inline-block;\n"
+        "      font-size: 12px;\n"
+        "      font-weight: 600;\n"
+        "      letter-spacing: 0.04em;\n"
+        "      text-transform: uppercase;\n"
+        "      color: var(--accent);\n"
+        "      background: var(--accent-soft);\n"
+        "      padding: 4px 10px;\n"
+        "      border-radius: 999px;\n"
+        "      margin-bottom: 12px;\n"
+        "    }\n"
+        "    h1 {\n"
+        "      margin: 0 0 8px;\n"
+        "      font-size: 26px;\n"
+        "      font-weight: 650;\n"
+        "      letter-spacing: -0.02em;\n"
+        "    }\n"
+        "    .summary {\n"
+        "      margin: 0;\n"
+        "      font-size: 15px;\n"
+        "      color: var(--fg-muted);\n"
+        "    }\n"
+        "    .summary-sep {\n"
+        "      margin: 0 8px;\n"
+        "      opacity: 0.5;\n"
+        "    }\n"
+        "    .card-list {\n"
+        "      display: flex;\n"
+        "      flex-direction: column;\n"
+        "      gap: 10px;\n"
+        "    }\n"
+        "    .doc-card {\n"
+        "      display: flex;\n"
+        "      align-items: center;\n"
+        "      gap: 16px;\n"
+        "      padding: 16px 18px;\n"
+        "      background: var(--surface);\n"
+        "      border: var(--hairline) solid var(--border);\n"
+        "      border-radius: 12px;\n"
+        "      color: inherit;\n"
+        "      text-decoration: none;\n"
+        "      transition: background 140ms ease, border-color 140ms ease, "
+        "transform 140ms ease;\n"
+        "    }\n"
+        "    .doc-card:hover, .doc-card:focus-visible {\n"
+        "      background: var(--surface-hover);\n"
+        "      border-color: var(--accent);\n"
+        "      outline: none;\n"
+        "    }\n"
+        "    .doc-index {\n"
+        "      flex: 0 0 34px;\n"
+        "      height: 34px;\n"
+        "      display: inline-flex;\n"
+        "      align-items: center;\n"
+        "      justify-content: center;\n"
+        "      font-size: 12px;\n"
+        "      font-weight: 600;\n"
+        "      font-variant-numeric: tabular-nums;\n"
+        "      color: var(--accent);\n"
+        "      background: var(--accent-soft);\n"
+        "      border-radius: 8px;\n"
+        "    }\n"
+        "    .doc-body {\n"
+        "      flex: 1 1 auto;\n"
+        "      min-width: 0;\n"
+        "      display: flex;\n"
+        "      flex-direction: column;\n"
+        "      gap: 3px;\n"
+        "    }\n"
+        "    .doc-title {\n"
+        "      font-size: 15px;\n"
+        "      font-weight: 600;\n"
+        "      white-space: nowrap;\n"
+        "      overflow: hidden;\n"
+        "      text-overflow: ellipsis;\n"
+        "    }\n"
+        "    .doc-meta {\n"
+        "      font-size: 13px;\n"
+        "      color: var(--fg-muted);\n"
+        "    }\n"
+        "    .doc-action {\n"
+        "      flex: 0 0 auto;\n"
+        "      display: inline-flex;\n"
+        "      align-items: center;\n"
+        "      gap: 6px;\n"
+        "      font-size: 13px;\n"
+        "      font-weight: 600;\n"
+        "      color: var(--accent);\n"
+        "    }\n"
+        "    .chevron {\n"
+        "      width: 15px;\n"
+        "      height: 15px;\n"
+        "    }\n"
+        "    .empty-state {\n"
+        "      padding: 28px;\n"
+        "      text-align: center;\n"
+        "      color: var(--fg-muted);\n"
+        "      background: var(--surface);\n"
+        "      border: var(--hairline) solid var(--border);\n"
+        "      border-radius: 12px;\n"
+        "    }\n"
+        "  </style>\n"
+        "</head>\n"
+        "<body>\n"
+        '  <main class="wrap">\n'
+        '    <header class="header">\n'
+        '      <span class="eyebrow">Loctran Batch</span>\n'
+        "      <h1>Translation Reports</h1>\n"
+        f'      <p class="summary">{summary_text}'
+        f'<span class="summary-sep">&middot;</span>{total_page_label}</p>\n'
+        "    </header>\n"
+        '    <section class="card-list">\n'
+        f"{cards_block}\n"
+        "    </section>\n"
+        "  </main>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+    index_path.write_text(html_doc, encoding="utf-8")
+    return index_path
+
+
 def main() -> None:
     """CLI entry point for standalone translation."""
     parser = argparse.ArgumentParser(description="LLM Translator")
