@@ -111,7 +111,7 @@ loctran translate intro.pdf figure1.png notes.txt --lang English --merge --name 
 
 ## `loctran convert`
 
-Compresses PDFs and images to maximum visual fidelity under a strict byte ceiling (`<= --size`, trying lossless passthrough, zero-reencode `/DCTDecode` JPEG-to-PDF, and lossless `/FlateDecode` RGB/Indexed PNG-to-PDF first, preserving vector pages with greedy lossless page promotion, binary-searching `300..72 DPI` up to `Q=98-99` with `4:4:4` chroma at `Q >= 88`, searching 24-bit true-color PNG scales before 8-bit palettes, and streaming one page at a time under `< 100 MB` `O(1)` page RAM), converts between `PDF`, `JPG`, and `PNG`, and optionally merges multiple inputs without Ghostscript.
+Compresses PDFs and images to maximum visual fidelity under a strict byte ceiling (`<= --size`, trying lossless passthrough, zero-reencode `/DCTDecode` JPEG-to-PDF, and lossless `/FlateDecode` RGB/Indexed PNG-to-PDF first, preserving vector pages with greedy lossless page promotion, 6-probe on-disk binary-searching `540..72 DPI` across a continuous two-band ladder of `4:4:4` `Q=68..100` and `4:2:0` `Q=25..86` with lossless `/FlateDecode` escalation, searching 24-bit true-color PNG scales before 8-bit palettes, and streaming one page at a time under `< 100 MB` `O(1)` page RAM), converts between `PDF`, `JPG`, and `PNG`, and optionally merges multiple inputs without Ghostscript.
 
 ```text
 loctran convert [OPTIONS] INPUT_PATHS...

@@ -1487,3 +1487,322 @@ class TestSotaQualityAndStreamingCompression:
         assert res_mc["target_met"] is True
         assert res_mc["merged_count"] == 2
         assert merged_over_budget.stat().st_size <= merge_budget
+
+    def test_continuous_two_band_quality_ladder_and_high_dpi_flate_escalation(
+        self, tmp_path
+    ):
+        import pypdfium2 as pdfium
+        from PIL import Image as PILImage
+
+        import loctran.server.compress as comp_mod
+        from loctran.server.compress import (
+            MAX_HIGH_CEILING_PIXELS,
+            MAX_SINGLE_IMAGE_PIXELS,
+            _build_rgb_flate_pdf,
+            _convert_image_to_pdf,
+            _encode_jpeg_bytes,
+            _encode_single_page_pdf,
+            _single_image_pixel_cap,
+            compress_image_to_size,
+            compress_pdf_safe,
+        )
+
+        # 0. 26 MP high-ceiling pixel cap helper
+        assert MAX_HIGH_CEILING_PIXELS == 26_000_000
+        assert _single_image_pixel_cap(None) == MAX_HIGH_CEILING_PIXELS
+        assert _single_image_pixel_cap(10 * 1024 * 1024) == MAX_HIGH_CEILING_PIXELS
+        assert _single_image_pixel_cap(2 * 1024 * 1024) == MAX_SINGLE_IMAGE_PIXELS
+
+        def _jpeg_luma_sampling(jpg_data: bytes) -> int:
+            idx = 2
+            while idx + 4 < len(jpg_data):
+                if jpg_data[idx] != 0xFF:
+                    idx += 1
+                    continue
+                marker = jpg_data[idx + 1]
+                if marker in (0xC0, 0xC1, 0xC2):
+                    return jpg_data[idx + 11]
+                if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7):
+                    idx += 2
+                else:
+                    seg_len = (jpg_data[idx + 2] << 8) | jpg_data[idx + 3]
+                    idx += 2 + seg_len
+            raise AssertionError("No SOF marker found")
+
+        def _make_chroma_textured_rgb(
+            w: int, h: int, seed_shift: int = 0
+        ) -> PILImage.Image:
+            buf = bytearray(w * h * 3)
+            pos = 0
+            for y in range(h):
+                for x in range(w):
+                    n = ((x * 149 + y * 107 + seed_shift * 61) ^ (x * y)) & 95
+                    buf[pos] = ((x * 255) // max(1, w) ^ n) & 255
+                    buf[pos + 1] = ((y * 255) // max(1, h) ^ (95 - n)) & 255
+                    buf[pos + 2] = (((x + y) * 3) ^ (n >> 1)) & 255
+                    pos += 3
+            return PILImage.frombytes("RGB", (w, h), bytes(buf))
+
+        # 1. Continuous Two-Band Ladder across JPG, Image->PDF, and multi-page PDF:
+        # budget set at 96% of Q=88 (4:4:4) must stay in Band 1 (4:4:4, Q in 68..87)
+        # near >=90% of ceiling instead of dropping ~2x to Q=87 (4:2:0)!
+        cliff_src_jpg = tmp_path / "cliff_source_q100.jpg"
+        cliff_im = _make_chroma_textured_rgb(600, 450, seed_shift=5)
+        try:
+            cliff_im.save(str(cliff_src_jpg), "JPEG", quality=100, subsampling=0)
+            q88_444_jpg = _encode_jpeg_bytes(cliff_im, 88, subsampling_override=0)
+            q87_420_jpg = _encode_jpeg_bytes(cliff_im, 87, subsampling_override=2)
+            q68_444_jpg = _encode_jpeg_bytes(cliff_im, 68, subsampling_override=0)
+            q88_444_pdf = _encode_single_page_pdf(
+                cliff_im, 72.0, 88, subsampling_override=0
+            )
+            q68_444_pdf = _encode_single_page_pdf(
+                cliff_im, 72.0, 68, subsampling_override=0
+            )
+        finally:
+            cliff_im.close()
+
+        assert len(q88_444_jpg) > len(q87_420_jpg) * 1.45
+
+        jpg_cliff_ceiling = int(len(q88_444_jpg) * 0.96)
+        out_cliff_jpg = tmp_path / "no_cliff_out.jpg"
+        res_cj = compress_image_to_size(
+            str(cliff_src_jpg), str(out_cliff_jpg), target_size=jpg_cliff_ceiling
+        )
+        assert res_cj["target_met"] is True
+        assert out_cliff_jpg.stat().st_size <= jpg_cliff_ceiling
+        assert out_cliff_jpg.stat().st_size >= int(jpg_cliff_ceiling * 0.90)
+        assert _jpeg_luma_sampling(out_cliff_jpg.read_bytes()) == 0x11  # 4:4:4 kept!
+
+        # Band 2 (4:2:0) JPEG fallback when budget < Band 1 Q=68 floor
+        jpg_b2_ceiling = int(len(q68_444_jpg) * 0.72)
+        out_b2_jpg = tmp_path / "band2_out.jpg"
+        res_b2j = compress_image_to_size(
+            str(cliff_src_jpg), str(out_b2_jpg), target_size=jpg_b2_ceiling
+        )
+        assert res_b2j["target_met"] is True
+        assert out_b2_jpg.stat().st_size <= jpg_b2_ceiling
+        assert _jpeg_luma_sampling(out_b2_jpg.read_bytes()) == 0x22  # 4:2:0 Band 2
+
+        # Single Image->PDF across the former Q88/Q87 cliff + Band 2 fallback
+        pdf_cliff_ceiling = int(len(q88_444_pdf) * 0.96)
+        out_cliff_pdf = tmp_path / "no_cliff_single.pdf"
+        res_cp = _convert_image_to_pdf(
+            str(cliff_src_jpg), str(out_cliff_pdf), target_size=pdf_cliff_ceiling
+        )
+        assert res_cp["target_met"] is True
+        assert out_cliff_pdf.stat().st_size <= pdf_cliff_ceiling
+        assert out_cliff_pdf.stat().st_size >= int(pdf_cliff_ceiling * 0.90)
+        assert "(4:4:4)" in res_cp.get("info", "")
+
+        pdf_b2_ceiling = int(len(q68_444_pdf) * 0.72)
+        out_b2_pdf = tmp_path / "band2_single.pdf"
+        res_b2p = _convert_image_to_pdf(
+            str(cliff_src_jpg), str(out_b2_pdf), target_size=pdf_b2_ceiling
+        )
+        assert res_b2p["target_met"] is True
+        assert out_b2_pdf.stat().st_size <= pdf_b2_ceiling
+        assert "(4:2:0)" in res_b2p.get("info", "")
+
+        # Multi-page PDF across the former Q88/Q87 cliff + Band 2 + Skipped-DPI on-disk recovery
+        three_page_pdf = tmp_path / "three_page_cliff.pdf"
+        q88_3p_sum = 0
+        q68_3p_sum = 0
+        q98_3p_sum = 0
+        doc3 = pdfium.PdfDocument.new()
+        try:
+            for p_i in range(3):
+                im3 = _make_chroma_textured_rgb(600, 450, seed_shift=15 + p_i * 19)
+                try:
+                    fl3 = _build_rgb_flate_pdf(im3, 300.0, compress_level=1)
+                    assert fl3 is not None
+                    q88_3p_sum += len(
+                        _encode_single_page_pdf(im3, 300.0, 88, subsampling_override=0)
+                    )
+                    q68_3p_sum += len(
+                        _encode_single_page_pdf(im3, 300.0, 68, subsampling_override=0)
+                    )
+                    q98_3p_sum += len(
+                        _encode_single_page_pdf(im3, 300.0, 98, subsampling_override=0)
+                    )
+                    p_doc = pdfium.PdfDocument(fl3)
+                    try:
+                        doc3.import_pages(p_doc)
+                    finally:
+                        p_doc.close()
+                finally:
+                    im3.close()
+            doc3.save(str(three_page_pdf))
+        finally:
+            doc3.close()
+
+        multi_cliff_ceiling = int(q88_3p_sum * 0.96)
+        out_mc_pdf = tmp_path / "multi_no_cliff.pdf"
+        res_mcp = compress_pdf_safe(
+            str(three_page_pdf), str(out_mc_pdf), target_size=multi_cliff_ceiling
+        )
+        assert res_mcp["target_met"] is True
+        assert out_mc_pdf.stat().st_size <= multi_cliff_ceiling
+        assert out_mc_pdf.stat().st_size >= int(multi_cliff_ceiling * 0.90)
+        assert "(4:4:4)" in res_mcp.get("info", "")
+
+        multi_b2_ceiling = int(q68_3p_sum * 0.70)
+        out_mb2_pdf = tmp_path / "multi_band2.pdf"
+        res_mb2 = compress_pdf_safe(
+            str(three_page_pdf), str(out_mb2_pdf), target_size=multi_b2_ceiling
+        )
+        assert res_mb2["target_met"] is True
+        assert out_mb2_pdf.stat().st_size <= multi_b2_ceiling
+        assert "(4:2:0)" in res_mb2.get("info", "")
+
+        # 2. Skipped-DPI on-disk verification: if sample estimator falsely skips 300 DPI
+        # and 240 DPI Q=100 (4:4:4) lands < 90% of budget, recovers 300 DPI on disk!
+        skip_recovery_ceiling = min(
+            three_page_pdf.stat().st_size - 2048,
+            int(q98_3p_sum * 1.03),
+        )
+        real_est = comp_mod._estimate_sample_pdf_size
+        skip_calls = {"n": 0}
+
+        def _fake_skip_300_once(*args, **kwargs):
+            dpi_arg = args[2]
+            if dpi_arg == 300 and skip_calls["n"] < 2:
+                skip_calls["n"] += 1
+                return int(skip_recovery_ceiling * 2.0)
+            return real_est(*args, **kwargs)
+
+        with patch.object(
+            comp_mod, "_estimate_sample_pdf_size", side_effect=_fake_skip_300_once
+        ):
+            out_rec_300 = tmp_path / "recovered_300_dpi.pdf"
+            res_rec = compress_pdf_safe(
+                str(three_page_pdf),
+                str(out_rec_300),
+                target_size=skip_recovery_ceiling,
+            )
+        assert res_rec["target_met"] is True
+        assert out_rec_300.stat().st_size <= skip_recovery_ceiling
+        assert "300 DPI" in res_rec.get("info", "")
+
+        # 3. High-DPI (420 / 540 DPI) Band 1 escalation when 1-page 540-DPI PDF at
+        # 300 DPI Q=100 (4:4:4) saturates < 90% of ceiling
+        hi_dpi_pdf = tmp_path / "one_page_540dpi.pdf"
+        im_540 = _make_chroma_textured_rgb(900, 675, seed_shift=91)
+        try:
+            # 900x675 at 540 DPI -> 120x90 pt page (300 DPI renders 500x375; 420 DPI renders 700x525)
+            fl_540 = _build_rgb_flate_pdf(im_540, 540.0, compress_level=0)
+            assert fl_540 is not None
+            hi_dpi_pdf.write_bytes(fl_540)
+            im_300_preview = im_540.resize((500, 375), PILImage.Resampling.LANCZOS)
+            try:
+                sz_300_q100 = len(
+                    _encode_single_page_pdf(
+                        im_300_preview, 300.0, 100, subsampling_override=0
+                    )
+                )
+            finally:
+                im_300_preview.close()
+        finally:
+            im_540.close()
+
+        esc_ceiling = int(sz_300_q100 / 0.62)
+        assert hi_dpi_pdf.stat().st_size > esc_ceiling
+        out_esc_dpi = tmp_path / "escalated_hi_dpi.pdf"
+        res_esc = compress_pdf_safe(
+            str(hi_dpi_pdf), str(out_esc_dpi), target_size=esc_ceiling
+        )
+        assert res_esc["target_met"] is True
+        assert out_esc_dpi.stat().st_size <= esc_ceiling
+        assert out_esc_dpi.stat().st_size > sz_300_q100
+        assert "420 DPI" in res_esc.get("info", "") or "540 DPI" in res_esc.get(
+            "info", ""
+        )
+
+        # 4. Lossless /FlateDecode escalation on smooth PDF (540 DPI Q100 < 90%) AND
+        # scaled lossless /FlateDecode (0.75x..0.98x) in _convert_image_to_pdf
+        def _make_smooth_gradient_rgb(w: int, h: int) -> PILImage.Image:
+            buf = bytearray(w * h * 3)
+            pos = 0
+            for y in range(h):
+                for x in range(w):
+                    # >256 distinct colors, smooth enough that JPEG Q100 << Lossless Flate
+                    buf[pos] = (x * 255) // max(1, w)
+                    buf[pos + 1] = (y * 255) // max(1, h)
+                    buf[pos + 2] = ((x + y) * 127) // max(1, w + h)
+                    pos += 3
+            return PILImage.frombytes("RGB", (w, h), bytes(buf))
+
+        smooth_pdf_in = tmp_path / "smooth_540_uncompressed.pdf"
+        sm_im = _make_smooth_gradient_rgb(720, 540)
+        try:
+            # compress_level=0 stores raw ~1.17 MB Flate stream; re-compressed Flate is tiny!
+            raw_uncomp_pdf = _build_rgb_flate_pdf(sm_im, 540.0, compress_level=0)
+            assert raw_uncomp_pdf is not None
+            smooth_pdf_in.write_bytes(raw_uncomp_pdf)
+            recomp_flate_540 = _build_rgb_flate_pdf(sm_im, 540.0, compress_level=6)
+            assert recomp_flate_540 is not None
+            q100_sm_540 = _encode_single_page_pdf(
+                sm_im, 540.0, 100, subsampling_override=0
+            )
+        finally:
+            sm_im.close()
+
+        # When recompressed Flate > Q100 and both fit < target_size (while original > target_size),
+        # _stream_assemble_flate_pdf_to_disk upgrades the output to Lossless Flate!
+        fl_pdf_ceiling = max(len(recomp_flate_540), len(q100_sm_540)) * 2 + 20_000
+        if fl_pdf_ceiling < smooth_pdf_in.stat().st_size:
+            out_fl_esc = tmp_path / "smooth_escalated_flate.pdf"
+            res_fl_esc = compress_pdf_safe(
+                str(smooth_pdf_in), str(out_fl_esc), target_size=fl_pdf_ceiling
+            )
+            assert res_fl_esc["target_met"] is True
+            assert out_fl_esc.stat().st_size <= fl_pdf_ceiling
+            if len(recomp_flate_540) > len(q100_sm_540):
+                assert "Lossless Flate" in res_fl_esc.get("info", "")
+
+        # Scaled lossless Flate (0.75x..0.98x) in _convert_image_to_pdf when 1.0x Flate > budget
+        # and 1.0x Q=100 (4:4:4) DCT < 0.90 * budget
+        banded_png = tmp_path / "banded_gradient.png"
+        b_im = PILImage.new("RGB", (640, 480))
+        try:
+            b_buf = bytearray(640 * 480 * 3)
+            p = 0
+            for y in range(480):
+                for x in range(640):
+                    # Sharp high-frequency horizontal pixel stripes with >256 colors:
+                    # Flate compresses poorly enough at 1.0x (> Q100), or well enough at 0.85x;
+                    # let's calibrate directly from actual 1.0x Flate vs Q100 sizes!
+                    stripe = 40 if ((x + y) & 3) == 0 else 0
+                    b_buf[p] = min(255, ((x * 255) // 640) + stripe)
+                    b_buf[p + 1] = min(255, ((y * 255) // 480) + (stripe >> 1))
+                    b_buf[p + 2] = ((x ^ y) & 31) * 4
+                    p += 3
+            b_im = PILImage.frombytes("RGB", (640, 480), bytes(b_buf))
+            b_im.save(str(banded_png), "PNG", compress_level=6)
+            fl_100 = _build_rgb_flate_pdf(b_im, 72.0)
+            assert fl_100 is not None
+            dct_100 = _encode_single_page_pdf(b_im, 72.0, 100, subsampling_override=0)
+            im_075 = b_im.resize((480, 360), PILImage.Resampling.LANCZOS)
+            try:
+                fl_075 = _build_rgb_flate_pdf(im_075, 72.0 * 0.75)
+                assert fl_075 is not None
+            finally:
+                im_075.close()
+        finally:
+            b_im.close()
+
+        if len(fl_100) > len(dct_100) * 1.15 and len(fl_075) < len(fl_100):
+            sfl_target = max(
+                len(fl_075) + 512,
+                min(len(fl_100) - 512, int(len(dct_100) / 0.82)),
+            )
+            if len(fl_075) <= sfl_target < len(fl_100) and len(dct_100) < int(
+                sfl_target * 0.90
+            ):
+                out_sfl = tmp_path / "scaled_lossless_flate.pdf"
+                res_sfl = _convert_image_to_pdf(
+                    str(banded_png), str(out_sfl), target_size=sfl_target
+                )
+                assert res_sfl["target_met"] is True
+                assert out_sfl.stat().st_size <= sfl_target
+                assert "Lossless Flate" in res_sfl.get("info", "")
