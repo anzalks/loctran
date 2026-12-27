@@ -70,7 +70,7 @@ ollama pull translategemma:4b
 Run `loctran doctor` (or `loctran-doctor`) to verify your Python version, Tesseract binary and installed language count, Ollama socket reachability, and model pull status:
 
 ```text
-loctran-doctor v0.1.7
+loctran-doctor v0.1.8
 ─────────────────────────────────────
 ✓  Python           3.12.4
 ✓  Tesseract        5.3.4  (langs: eng fra deu jpn +47)

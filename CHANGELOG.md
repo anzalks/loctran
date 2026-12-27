@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-27
+
 ### Added
 - Multi-file upload queue (1 to 50 files with `+ Add files`, drag-and-drop append, up/down reordering, and per-file removal) across both **Translator** and **Converter** in the Web UI, processing files separately by default and exposing an optional one-click **Merge files into one document** / **Merge files into one PDF** switch when 2 or more files are queued.
 - Custom **Output Name** field with live extension preview in the Web UI, `--name` / `-n` option on `loctran translate` and `loctran convert`, automatic shared-series base detection (`invoice_01.pdf` + `invoice_02.pdf` -> `invoice`), `saved_as` job result metadata, and sequential `_2`, `_3` non-overwriting path increments across single files, folders, and batch `.zip` archives (`exact_zip_stem` support in `batch_compress_files`).
