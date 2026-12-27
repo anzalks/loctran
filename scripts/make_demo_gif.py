@@ -58,43 +58,55 @@ VIEWPORT_HEIGHT = 900
 _PAGE_1_SECTIONS: tuple[tuple[str, str], ...] = (
     (
         "",
-        "Loctran traduit et compresse vos documents PDF et images directement sur\n"
-        "votre machine, sans connexion internet ni clé API externe. Vos fichiers\n"
-        "sensibles restent strictement confidentiels grâce aux modèles locaux Ollama.",
+        "Loctran traduit et compresse vos documents PDF et images directement sur "
+        "votre machine, sans connexion internet ni clé API externe. Vos fichiers "
+        "sensibles restent strictement confidentiels grâce aux modèles locaux Ollama "
+        "exécutés intégralement sur votre matériel.",
     ),
     (
         "1. Confidentialité Totale en Boucle Locale",
-        "Le serveur web écoute exclusivement sur 127.0.0.1 et communique uniquement\n"
-        "avec le moteur Ollama local. Aucune télémétrie ni requête externe n'est émise.",
+        "Le serveur web écoute exclusivement sur 127.0.0.1 et communique uniquement "
+        "avec le moteur Ollama local. Aucune télémétrie, police distante ni requête "
+        "réseau externe n'est émise pendant l'extraction ou la traduction.",
     ),
     (
         "2. Reconnaissance Optique Double Passe",
-        "Tesseract combine l'analyse vectorielle PDFium et une double passe OCR pour\n"
-        "capturer chaque paragraphe avec précision, même sur des pages numérisées.",
+        "Tesseract combine l'analyse vectorielle PDFium et une passe hOCR adaptative "
+        "pour capturer chaque paragraphe avec précision, même sur des pages sombres, "
+        "bilingues ou comportant des en-têtes illustrés.",
     ),
     (
         "3. Superposition Spatiale Haute Fidélité",
-        "Chaque bloc traduit est positionné aux coordonnées exactes du texte source\n"
-        "afin de préserver fidèlement la hiérarchie visuelle et la mise en page.",
+        "Chaque bloc traduit est positionné aux coordonnées exactes du texte source "
+        "en échantillonnant la couleur du fond afin de préserver la hiérarchie "
+        "visuelle, les marges et la typographie d'origine.",
     ),
 )
 
 _PAGE_2_SECTIONS: tuple[tuple[str, str], ...] = (
     (
         "4. File d'Attente et Fusion en Un Clic",
-        "Ajoutez jusqu'à cinquante documents PDF ou images dans la file d'attente,\n"
-        "réordonnez-les librement, puis traduisez-les séparément ou fusionnez-les\n"
+        "Ajoutez jusqu'à cinquante documents PDF ou images dans la file d'attente, "
+        "réordonnez-les librement, puis traduisez-les séparément ou fusionnez-les "
         "en un seul rapport HTML continu.",
     ),
     (
         "5. Nom de Sortie sans Écrasement",
-        "Loctran détecte automatiquement les séries numérotées et propose un nom de\n"
-        "sortie adapté. Les fichiers existants ne sont jamais écrasés sur le disque.",
+        "Loctran détecte automatiquement les séries numérotées et propose un nom de "
+        "sortie adapté avec aperçu de l'extension. Les fichiers existants sur le "
+        "disque ne sont jamais écrasés.",
     ),
     (
         "6. Compression PDF à Budget Garanti",
-        "Le convertisseur ajuste la qualité par recherche binaire pour respecter votre\n"
-        "cible en kilo-octets ou méga-octets avec une empreinte mémoire constante.",
+        "Le convertisseur ajuste la qualité par recherche binaire pour respecter votre "
+        "plafond en kilo-octets ou méga-octets tout en traitant chaque page avec une "
+        "empreinte mémoire constante.",
+    ),
+    (
+        "7. Assistant Système et Catalogue de Modèles",
+        "Ouvrez le panneau Setup ou Get Models depuis la barre d'outils pour vérifier "
+        "Tesseract, installer les packs de langues et télécharger les modèles locaux "
+        "avec suivi en direct en méga-octets et en pourcentage.",
     ),
 )
 
@@ -161,11 +173,28 @@ def _load_demo_fonts() -> tuple[Any, Any, Any, Any]:
         return ImageFont.load_default(size)
 
     return (
-        _pick(bold_candidates, 68),
-        _pick(reg_candidates, 42),
-        _pick(bold_candidates, 40),
-        _pick(reg_candidates, 38),
+        _pick(bold_candidates, 80),
+        _pick(reg_candidates, 46),
+        _pick(bold_candidates, 50),
+        _pick(reg_candidates, 44),
     )
+
+
+def _wrap_demo_lines(draw: Any, text: str, font: Any, max_width: int) -> list[str]:
+    words = text.split()
+    if not words:
+        return []
+    lines: list[str] = []
+    cur = words[0]
+    for word in words[1:]:
+        candidate = f"{cur} {word}"
+        if draw.textlength(candidate, font=font) <= max_width:
+            cur = candidate
+        else:
+            lines.append(cur)
+            cur = word
+    lines.append(cur)
+    return lines
 
 
 def _render_handbook_pdf(
@@ -174,7 +203,7 @@ def _render_handbook_pdf(
     subtitle: str,
     sections: tuple[tuple[str, str], ...],
 ) -> None:
-    """Render a clean A4 300-DPI French document page with generous spacing."""
+    """Render a clean A4 300-DPI French document page with balanced vertical density."""
     from PIL import Image, ImageDraw
 
     width, height = 2480, 3508
@@ -182,24 +211,24 @@ def _render_handbook_pdf(
     draw = ImageDraw.Draw(img)
     title_font, subtitle_font, heading_font, body_font = _load_demo_fonts()
 
-    margin_x = 220
-    y = 220
+    margin_x = 195
+    max_text_w = width - (2 * margin_x)
+    y = 200
     draw.text((margin_x, y), title, fill="#14111A", font=title_font)
-    y += 96
+    y += 108
     draw.text((margin_x, y), subtitle, fill="#585266", font=subtitle_font)
-    y += 118
+    y += 84
+    draw.line((margin_x, y, width - margin_x, y), fill="#DDD7E8", width=4)
+    y += 96
 
     for heading, body in sections:
         if heading:
             draw.text((margin_x, y), heading, fill="#14111A", font=heading_font)
-            y += 66
-        for line in body.splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-            draw.text((margin_x, y), stripped, fill="#221E2B", font=body_font)
-            y += 54
-        y += 54
+            y += 84
+        for line in _wrap_demo_lines(draw, body, body_font, max_text_w):
+            draw.text((margin_x, y), line, fill="#221E2B", font=body_font)
+            y += 70
+        y += 130
 
     img.save(str(output_path), "PDF", resolution=300.0)
 
@@ -270,30 +299,36 @@ def _mock_demo_translate(source: str) -> str:
         return "5. Smart Output Naming Without Overwrites"
     if "compression pdf a budget garanti" in folded and len(folded) < 60:
         return "6. Byte-Budget PDF Compression & Conversion"
+    if "assistant systeme et catalogue" in folded and len(folded) < 70:
+        return "7. System Setup Wizard & Streaming Model Catalog"
 
     if "traduit et compresse vos documents" in folded or "cle api externe" in folded:
         return (
             "Loctran translates and compresses your PDF documents and images directly on "
             "your machine, with no internet connection or external API key. Sensitive files "
-            "remain strictly private on-device powered by local Ollama language models."
+            "remain strictly private on-device powered by local Ollama models running on "
+            "your own hardware."
         )
-    if "ecoute exclusivement sur 127.0.0.1" in folded or "requete externe" in folded:
+    if "ecoute exclusivement sur 127.0.0.1" in folded or "requete reseau" in folded:
         return (
-            "The web studio listens exclusively on 127.0.0.1 and communicates solely with "
-            "your local Ollama daemon. Zero telemetry or external network calls ever occur."
+            "The web workspace listens exclusively on 127.0.0.1 and communicates solely "
+            "with your local Ollama daemon. Zero telemetry, remote web fonts, or external "
+            "network calls ever occur during extraction or translation."
         )
-    if "analyse vectorielle pdfium" in folded or "pages numerisees" in folded:
+    if "analyse vectorielle pdfium" in folded or "passe hocr adaptative" in folded:
         return (
-            "Tesseract combines native PDFium text coordinates with dual-pass OCR scanning "
-            "to capture every paragraph accurately, even across complex scanned pages."
+            "Tesseract combines native PDFium text coordinates with adaptive hOCR scanning "
+            "to capture every paragraph accurately, even across dark backgrounds, bilingual "
+            "pages, and illustrated letterheads."
         )
     if (
         "coordonnees exactes du texte source" in folded
-        or "hierarchie visuelle" in folded
+        or "echantillonnant la couleur" in folded
     ):
         return (
-            "Each translated block is placed at the exact coordinates of the source text, "
-            "faithfully preserving visual hierarchy, margins, and document typography."
+            "Each translated block is placed at the exact coordinates of the source text "
+            "while sampling local background color to preserve visual hierarchy, margins, "
+            "and original document typography."
         )
     if "cinquante documents pdf" in folded or "rapport html continu" in folded:
         return (
@@ -301,15 +336,22 @@ def _mock_demo_translate(source: str) -> str:
             "either translate each file separately or merge them in order into one "
             "continuous spatial HTML report."
         )
-    if "series numerotees" in folded or "jamais ecrases sur le disque" in folded:
+    if "series numerotees" in folded or "jamais ecrases" in folded:
         return (
             "Loctran automatically detects numbered document series and suggests a clean "
-            "default output stem. Existing files on disk are never silently overwritten."
+            "output stem with live extension preview. Existing files on disk are never "
+            "overwritten."
         )
     if "recherche binaire" in folded or "empreinte memoire constante" in folded:
         return (
-            "The converter binary-searches quality within your target kilobyte or megabyte "
-            "budget while streaming one page at a time in bounded constant RAM."
+            "The converter binary-searches quality under your target kilobyte or megabyte "
+            "ceiling while streaming one page at a time in bounded constant memory."
+        )
+    if "panneau setup" in folded or "packs de langues" in folded:
+        return (
+            "Open Setup or Get Models from the toolbar to verify Tesseract, install OCR "
+            "language packs, and download local models with live megabyte and percentage "
+            "streaming progress."
         )
     return cleaned
 

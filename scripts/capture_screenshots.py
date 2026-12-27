@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,78 +44,75 @@ CYCLE_LABELS = [
     "5. Complete",
 ]
 
-# French text for sample PDF content
-FRENCH_TEXT = """Paris, la Capitale
+# Synthetic 2-page French cultural & urban-heritage sample (zero PII)
+_PARIS_PAGE_1_SECTIONS: tuple[tuple[str, str], ...] = (
+    (
+        "1. Fondation Antique et Rives de la Seine",
+        "Paris est la capitale de la France et la plus grande métropole du pays. "
+        "Fondée il y a plus de deux mille ans autour de l'île de la Cité, la ville "
+        "s'est développée le long des deux rives de la Seine en devenant un carrefour "
+        "européen majeur d'échanges fluviaux, de politique, d'artisanat et de création "
+        "artistique reconnu à travers les siècles.",
+    ),
+    (
+        "2. Monuments Historiques et Perspectives Urbaines",
+        "Le paysage architectural parisien associe des édifices médiévaux, des places "
+        "classiques et de larges avenues bordées d'arbres. La Tour Eiffel, la Cathédrale "
+        "Notre-Dame, le Musée du Louvre et les ponts de pierre illustrent l'évolution "
+        "des techniques de construction tout en préservant une silhouette urbaine "
+        "harmonieuse et immédiatement identifiable.",
+    ),
+    (
+        "3. Vie de Quartier, Cafés et Patrimoine Culturel",
+        "Chaque année, des millions de visiteurs parcourent les quartiers historiques "
+        "pour découvrir ses galeries couvertes, ses marchés de plein air et ses salles "
+        "de spectacle. La vie quotidienne offre un équilibre vivant entre tradition et "
+        "modernité, où les librairies indépendantes et les cafés anciens côtoient des "
+        "ateliers contemporains et des jardins publics.",
+    ),
+    (
+        "4. Bibliothèques, Recherche et Mobilité Douce",
+        "Les universités, médiathèques publiques et instituts scientifiques accueillent "
+        "chercheurs et étudiants dans l'ensemble de l'agglomération. L'aménagement de "
+        "pistes cyclables continues, de berges piétonnes végétalisées et d'un réseau "
+        "ferroviaire dense favorise les déplacements quotidiens durables entre les "
+        "différents arrondissements et les communes voisines.",
+    ),
+)
 
-Paris est la capitale de la France et la plus grande ville du pays.
-Fondée il y a plus de 2000 ans sur les rives de la Seine, Paris s'est
-développée en devenant un centre majeur de politique, d'art et de
-culture. La ville est célèbre pour ses monuments emblématiques comme
-la Tour Eiffel, la Cathédrale Notre-Dame et le Musée du Louvre.
+_PARIS_PAGE_2_SECTIONS: tuple[tuple[str, str], ...] = (
+    (
+        "5. Musées Publics et Conservation des Oeuvres",
+        "Les collections publiques rassemblent peintures, sculptures, manuscrits anciens "
+        "et objets scientifiques accessibles toute l'année grâce à des expositions "
+        "permanentes et des programmes éducatifs ouverts à tous les publics.",
+    ),
+    (
+        "6. Parcs Urbains, Promenades et Biodiversité",
+        "Des grands jardins historiques aux squares de voisinage, les espaces verts "
+        "rafraîchissent les quartiers denses et relient les promenades plantées le long "
+        "des canaux et des anciennes voies ferrées réhabilitées.",
+    ),
+)
 
-Chaque année, des millions de visiteurs viennent découvrir la beauté
-de Paris et son riche patrimoine historique. La vie quotidienne à Paris
-offre un mélange unique de tradition et de modernité, où les cafés
-historiques côtoient les restaurants contemporains et les boutiques
-branchées.
-"""
+FRENCH_TEXT = "\n\n".join(
+    ["Paris, la Capitale"]
+    + [f"{heading}\n{body}" for heading, body in _PARIS_PAGE_1_SECTIONS]
+)
+
+
+def _fold_ascii(text: str) -> str:
+    norm = unicodedata.normalize("NFKD", text)
+    plain = "".join(ch for ch in norm if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", plain).strip().lower()
+
 
 _FR_EN_PHRASES: tuple[tuple[str, str], ...] = (
     ("Paris, la Capitale", "Paris, the Capital"),
     (
-        "Paris est la capitale de la France et la plus grande ville du pays.",
-        "Paris is the capital of France and the largest city in the country.",
+        "Urbanisme, Architecture et Patrimoine sur les Rives de la Seine",
+        "Urban Planning, Architecture, and Cultural Heritage Along the Seine",
     ),
-    (
-        "Fondée il y a plus de 2000 ans sur les rives de la Seine",
-        "Founded over 2,000 years ago on the banks of the Seine",
-    ),
-    (
-        "Fondee il y a plus de 2000 ans sur les rives de la Seine",
-        "Founded over 2,000 years ago on the banks of the Seine",
-    ),
-    (
-        "Paris s'est développée en devenant un centre majeur de politique, d'art et de culture.",
-        "Paris grew into a major center of politics, art, and culture.",
-    ),
-    (
-        "développée en devenant un centre majeur de politique, d'art et de",
-        "grew into a major center of politics, art, and",
-    ),
-    (
-        "La ville est célèbre pour ses monuments emblématiques comme",
-        "The city is renowned for iconic landmarks such as",
-    ),
-    (
-        "la Tour Eiffel, la Cathédrale Notre-Dame et le Musée du Louvre.",
-        "the Eiffel Tower, Notre-Dame Cathedral, and the Louvre Museum.",
-    ),
-    (
-        "Chaque année, des millions de visiteurs viennent découvrir la beauté",
-        "Every year, millions of visitors come to discover the beauty",
-    ),
-    (
-        "de Paris et son riche patrimoine historique.",
-        "of Paris and its rich historical heritage.",
-    ),
-    (
-        "La vie quotidienne à Paris",
-        "Daily life in Paris",
-    ),
-    (
-        "offre un mélange unique de tradition et de modernité, où les cafés",
-        "offers a distinct blend of tradition and modernity, where historic cafes",
-    ),
-    (
-        "historiques côtoient les restaurants contemporains et les boutiques branchées.",
-        "stand alongside contemporary restaurants and vibrant boutiques.",
-    ),
-    (
-        "historiques côtoient les restaurants contemporains et les boutiques",
-        "stand alongside contemporary restaurants and vibrant boutiques",
-    ),
-    ("branchées.", "and local shops."),
-    ("culture.", "culture."),
 )
 
 
@@ -124,23 +122,84 @@ def _mock_translate_french_to_english(source: str) -> str:
     if not cleaned:
         return "Translated text."
 
-    lower = cleaned.lower()
-    if "paris" in lower and "capitale" in lower and len(cleaned) < 32:
+    folded = _fold_ascii(cleaned)
+    if "paris" in folded and "capitale" in folded and len(folded) < 42:
         return "Paris, the Capital"
-    if "plus grande ville" in lower and "monuments" in lower:
+    if "urbanisme" in folded and "patrimoine" in folded and len(folded) < 90:
+        return "Urban Planning, Architecture, and Cultural Heritage Along the Seine"
+    if "collections et espaces verts" in folded and len(folded) < 60:
+        return "Public Collections and Urban Green Spaces"
+    if "musees, expositions et promenades" in folded and len(folded) < 85:
+        return "Museums, Exhibitions, and Landscaped Promenades"
+
+    if "fondation antique" in folded and len(folded) < 65:
+        return "1. Ancient Origins and Banks of the Seine"
+    if "monuments historiques" in folded and len(folded) < 70:
+        return "2. Historic Landmarks and Urban Boulevards"
+    if "vie de quartier" in folded and len(folded) < 70:
+        return "3. Neighborhood Life, Cafes, and Cultural Heritage"
+    if "bibliotheques, recherche" in folded and len(folded) < 70:
+        return "4. Libraries, Research, and Sustainable Mobility"
+    if "musees publics" in folded and len(folded) < 70:
+        return "5. Public Museums and Archival Conservation"
+    if "parcs urbains" in folded and len(folded) < 70:
+        return "6. Urban Parks, Promenades, and Biodiversity"
+
+    if (
+        "plus grande metropole" in folded
+        or "ile de la cite" in folded
+        or "echanges fluviaux" in folded
+    ):
         return (
-            "Paris is the capital of France and the largest city in the country. "
-            "Founded over 2,000 years ago on the banks of the Seine, Paris grew into "
-            "a major center of politics, art, and culture. The city is renowned for "
-            "its iconic landmarks such as the Eiffel Tower, Notre-Dame Cathedral, "
-            "and the Louvre Museum."
+            "Paris is the capital of France and the largest metropolitan center in the "
+            "country. Founded over two thousand years ago around the Ile de la Cite, "
+            "the city expanded along both banks of the Seine to become a major European "
+            "crossroads for river trade, civic governance, craftsmanship, and the arts."
         )
-    if "millions de visiteurs" in lower or "patrimoine historique" in lower:
+    if (
+        "paysage architectural" in folded
+        or "edifices medievaux" in folded
+        or "ponts de pierre" in folded
+    ):
         return (
-            "Every year, millions of visitors come to discover the beauty of Paris "
-            "and its rich historical heritage. Daily life in Paris offers a distinct "
-            "blend of tradition and modernity, where historic cafes stand alongside "
-            "contemporary restaurants and vibrant boutiques."
+            "The Parisian architectural skyline pairs medieval stonework and classical "
+            "squares with broad tree-lined boulevards. The Eiffel Tower, Notre-Dame "
+            "Cathedral, the Louvre Museum, and historic stone bridges reflect centuries "
+            "of structural engineering while preserving a balanced urban silhouette."
+        )
+    if (
+        "millions de visiteurs" in folded
+        or "galeries couvertes" in folded
+        or "librairies independantes" in folded
+    ):
+        return (
+            "Every year, millions of visitors explore historic districts to experience "
+            "covered arcades, open-air markets, and concert halls. Daily life balances "
+            "heritage and modern design, where independent bookshops and historic cafes "
+            "stand beside contemporary studios and neighborhood gardens."
+        )
+    if (
+        "mediatheques publiques" in folded
+        or "pistes cyclables" in folded
+        or "berges pietonnes" in folded
+    ):
+        return (
+            "Universities, public libraries, and research institutes welcome scholars "
+            "and students across the metropolitan region. Continuous protected cycle "
+            "lanes, planted pedestrian riverbanks, and dense rail transit support "
+            "sustainable daily travel across districts and neighboring towns."
+        )
+    if "collections publiques" in folded or "manuscrits anciens" in folded:
+        return (
+            "Public collections bring together paintings, sculptures, historic "
+            "manuscripts, and scientific instruments open year-round through permanent "
+            "galleries and community educational programs."
+        )
+    if "grands jardins historiques" in folded or "anciennes voies ferrees" in folded:
+        return (
+            "From historic formal gardens to neighborhood squares, green spaces cool "
+            "dense districts and connect tree-lined walks along canals and restored "
+            "railway corridors."
         )
 
     out = cleaned
@@ -275,8 +334,8 @@ class _MockOllamaHandler(BaseHTTPRequestHandler):
                     )
                     return
 
-            # Translation LLM call — add brief delay so progress bar is captured mid-run
-            time.sleep(0.55)
+            # Translation LLM call — brief delay so multi-slide progress is captured cleanly
+            time.sleep(0.35)
             user_content = ""
             for msg in reversed(messages):
                 if isinstance(msg, dict) and msg.get("role") == "user":
@@ -362,8 +421,8 @@ def _find_free_port(preferred: int) -> int:
         return int(s.getsockname()[1])
 
 
-def _load_unicode_fonts() -> tuple[Any, Any]:
-    """Load Unicode-capable bold and regular TrueType fonts across macOS/Linux/Windows."""
+def _load_pdf_fonts() -> tuple[Any, Any, Any, Any]:
+    """Load Unicode-capable title, subtitle, heading, and body TrueType fonts."""
     from PIL import ImageFont
 
     bold_candidates = (
@@ -380,51 +439,102 @@ def _load_unicode_fonts() -> tuple[Any, Any]:
         "C:\\Windows\\Fonts\\arial.ttf",
         "DejaVuSans.ttf",
     )
-    title_font = None
-    body_font = None
-    for path in bold_candidates:
-        try:
-            title_font = ImageFont.truetype(path, 56)
-            break
-        except OSError:
-            continue
-    for path in reg_candidates:
-        try:
-            body_font = ImageFont.truetype(path, 38)
-            break
-        except OSError:
-            continue
-    if title_font is None:
-        title_font = ImageFont.load_default(56)
-    if body_font is None:
-        body_font = ImageFont.load_default(38)
+
+    def _pick(paths: tuple[str, ...], size: int) -> Any:
+        for path in paths:
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
+        return ImageFont.load_default(size)
+
+    return (
+        _pick(bold_candidates, 82),
+        _pick(reg_candidates, 46),
+        _pick(bold_candidates, 52),
+        _pick(reg_candidates, 45),
+    )
+
+
+def _load_unicode_fonts() -> tuple[Any, Any]:
+    """Load Unicode-capable bold and regular TrueType fonts across macOS/Linux/Windows."""
+    title_font, _subtitle_font, _heading_font, body_font = _load_pdf_fonts()
     return title_font, body_font
 
 
-def generate_french_pdf(output_path: Path) -> None:
-    """Generate a French PDF using Pillow (renders text to image, saves as PDF)."""
+def _wrap_text_lines(draw: Any, text: str, font: Any, max_width: int) -> list[str]:
+    """Wrap *text* cleanly within *max_width* pixels."""
+    words = text.split()
+    if not words:
+        return []
+    lines: list[str] = []
+    cur = words[0]
+    for word in words[1:]:
+        candidate = f"{cur} {word}"
+        if draw.textlength(candidate, font=font) <= max_width:
+            cur = candidate
+        else:
+            lines.append(cur)
+            cur = word
+    lines.append(cur)
+    return lines
+
+
+def _render_sample_page(
+    title: str,
+    subtitle: str,
+    sections: tuple[tuple[str, str], ...],
+) -> Any:
+    """Render one well-spaced 2480x3508 A4 page image."""
     from PIL import Image, ImageDraw
 
-    width, height = 2480, 3508  # A4 at ~300 DPI
+    width, height = 2480, 3508
     img = Image.new("RGB", (width, height), "white")
     draw = ImageDraw.Draw(img)
-    title_font, body_font = _load_unicode_fonts()
+    title_font, subtitle_font, heading_font, body_font = _load_pdf_fonts()
 
+    margin_x = 190
+    max_text_w = width - (2 * margin_x)
     y = 200
-    draw.text((200, y), "Paris, la Capitale", fill="black", font=title_font)
-    y += 100
+    draw.text((margin_x, y), title, fill="#14111A", font=title_font)
+    y += 110
+    draw.text((margin_x, y), subtitle, fill="#585266", font=subtitle_font)
+    y += 84
+    draw.line((margin_x, y, width - margin_x, y), fill="#DDD7E8", width=4)
+    y += 96
 
-    for line in FRENCH_TEXT.split("\n"):
-        stripped = line.strip()
-        if stripped and stripped != "Paris, la Capitale":
-            draw.text((200, y), stripped, fill="black", font=body_font)
-            y += 52
-        elif not stripped:
-            y += 30
-        if y > height - 200:
+    for heading, body in sections:
+        if y > height - 260:
             break
+        draw.text((margin_x, y), heading, fill="#14111A", font=heading_font)
+        y += 86
+        for line in _wrap_text_lines(draw, body, body_font, max_text_w):
+            draw.text((margin_x, y), line, fill="#221E2B", font=body_font)
+            y += 70
+        y += 126
 
-    img.save(str(output_path), "PDF", resolution=300.0)
+    return img
+
+
+def generate_french_pdf(output_path: Path) -> None:
+    """Generate a balanced 2-page synthetic French PDF for deterministic capture."""
+    page_1 = _render_sample_page(
+        "Paris, la Capitale",
+        "Urbanisme, Architecture et Patrimoine sur les Rives de la Seine",
+        _PARIS_PAGE_1_SECTIONS,
+    )
+    page_2 = _render_sample_page(
+        "Collections et Espaces Verts",
+        "Musées, Expositions et Promenades Plantées",
+        _PARIS_PAGE_2_SECTIONS,
+    )
+    page_1.save(
+        str(output_path),
+        "PDF",
+        resolution=300.0,
+        save_all=True,
+        append_images=[page_2],
+    )
 
 
 def wait_for_health(base_url: str, timeout_seconds: float = 30.0) -> None:
@@ -617,31 +727,46 @@ def capture_workflow(
                 "#progress-section.active", state="visible", timeout=15000
             )
             captured_progress = False
-            poll_deadline = time.time() + 15.0
+            fallback_candidate = False
+            poll_deadline = time.time() + 45.0
             while time.time() < poll_deadline:
                 if not page.locator("#progress-section.active").is_visible():
                     break
                 pct_txt = (
                     page.locator("#progress-percent").text_content() or "0%"
                 ).strip()
+                status_txt = (page.locator("#status-text").text_content() or "").strip()
                 try:
                     pct_val = int(pct_txt.rstrip("%"))
                 except ValueError:
                     pct_val = 0
-                if 35 <= pct_val < 100:
-                    page.wait_for_timeout(180)
+                if (
+                    50 <= pct_val < 90
+                    and status_txt
+                    and "starting translation" not in status_txt.lower()
+                ):
+                    page.wait_for_timeout(120)
                     if page.locator("#progress-section.active").is_visible():
                         page.screenshot(
                             path=str(output_dir / "translation_in_progress.png"),
                             full_page=False,
                         )
-                        print(f"Captured translation_in_progress.png ({pct_val}%)")
+                        print(
+                            f"Captured translation_in_progress.png ({pct_val}% | {status_txt})"
+                        )
                         captured_progress = True
                     break
+                if 50 <= pct_val < 90 and not fallback_candidate:
+                    page.screenshot(
+                        path=str(output_dir / "translation_in_progress.png"),
+                        full_page=False,
+                    )
+                    fallback_candidate = True
                 page.wait_for_timeout(120)
 
             if (
                 not captured_progress
+                and not fallback_candidate
                 and page.locator("#progress-section.active").is_visible()
             ):
                 page.screenshot(
@@ -676,10 +801,18 @@ def capture_workflow(
                 page.goto(report_url, wait_until="networkidle")
                 report_page = page
 
-            report_page.set_viewport_size({"width": 1080, "height": 810})
-            report_page.wait_for_timeout(800)
-            report_page.screenshot(path=str(output_dir / "result.png"), full_page=False)
-            print("Captured result.png")
+            report_page.set_viewport_size({"width": 1160, "height": 870})
+            report_page.wait_for_timeout(900)
+            result_shot = output_dir / "result.png"
+            report_page.screenshot(path=str(result_shot), full_page=False)
+            from PIL import Image
+
+            with Image.open(result_shot) as raw_res:
+                resized_res = raw_res.convert("RGB").resize(
+                    (1520, 1140), Image.Resampling.LANCZOS
+                )
+            resized_res.save(result_shot, "PNG", optimize=True)
+            print("Captured result.png (1520x1140)")
 
             for ui_name in CYCLE_SOURCES:
                 ui_shot = output_dir / ui_name

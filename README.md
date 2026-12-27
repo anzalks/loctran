@@ -42,9 +42,9 @@ Full documentation, configuration tables, security architecture, and Python API 
 | --- | --- |
 | ![2. Translation Configured](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/translation_configured.png) | ![2.1 Translation In Progress](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/translation_in_progress.png) |
 
-| 3. Result | 3.1 Translation Complete |
+| 3. Translation Complete | 3.1 Side-by-Side Result |
 | --- | --- |
-| ![3. Result](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/result.png) | ![3.1 Translation Complete](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/translation_complete.png) |
+| ![3. Translation Complete](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/translation_complete.png) | ![3.1 Side-by-Side Result](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/result.png) |
 
 | 4. System Setup & Dependency Installer | 4.1 Streaming Model Downloader |
 | --- | --- |

@@ -27,6 +27,8 @@ ollama pull translategemma:4b
 loctran
 ```
 
+You can also launch `loctran` right after `pip install loctran` and use the Web UI toolbar **Setup** button or **Get Models** panel to install missing dependencies and download curated (`translategemma:4b`, `translategemma:12b`, `glm-ocr:latest`) or custom Ollama models with live `MB / GB` and percentage progress.
+
 ## Explore the Documentation
 
 ::::{container} loctran-nav-grid
@@ -52,7 +54,7 @@ Translate or convert single files, 50-file batches, or one-click merged document
 
 [Web UI Guide](web-ui.md)
 
-Walk through the 6-screen interface tour covering multi-file queues, one-click Merge, Output Name, Vision OCR, 4-stage progress, and byte-budget conversion.
+Walk through the 10-screen interface tour covering **Setup**, **Get Models**, multi-file queues, one-click Merge, Output Name, Vision OCR, 4-stage progress, and byte-budget conversion.
 :::
 
 :::{container} loctran-nav-card
