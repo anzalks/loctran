@@ -23,13 +23,21 @@ Any checkpoint listed by `ollama list` appears automatically in Loctran, filtere
 | Technical manuscripts | `glm-ocr` | `translategemma:12b` | ~2.2 GB + ~8.1 GB | Improves domain terminology consistency at higher per-page latency |
 | Seals, tables & noisy scans | `glm-ocr` (Vision OCR active) | `translategemma:4b` | ~2.2 GB + ~3.3 GB | Extracts visual text via `glm-ocr` before translating segments with `translategemma:4b` |
 
-At startup, `loctran.model_policy` queries installed RAM via standard-library OS calls (`os.sysconf` on POSIX and `ctypes` `GlobalMemoryStatusEx` on Windows) and logs a warning if a chosen model exceeds available memory (~`0.7 GiB` per billion parameters):
+At startup, `loctran.model_policy` queries installed RAM via standard-library OS calls (`os.sysconf` on POSIX and `ctypes` `GlobalMemoryStatusEx` on Windows), verifies both the configured translation model and vision OCR model individually so unrelated installed Ollama checkpoints do not mask missing defaults, and logs a warning if a chosen model exceeds available memory (~`0.7 GiB` per billion parameters):
 
 | System RAM | Recommended `translation_model` | Recommended `batch_size` | Guidance |
 | --- | --- | --- | --- |
 | 8 GB | `translategemma:4b` | `3` to `5` | Leave Vision OCR off unless Tesseract fails on a scan so only one Ollama model stays resident in memory |
 | 16 GB | `translategemma:4b` or `translategemma:12b` | `5` | Supports concurrent Vision OCR + 4B translation, or 12B translation with Tesseract OCR |
 | 32 GB+ | `translategemma:12b` | `5` to `8` | Holds `glm-ocr` and `translategemma:12b` in memory simultaneously without swap pressure |
+
+### In-UI On-Demand Model Downloader
+
+In the Web UI **Translator** workspace, clicking **Get Models** toggles the inline **Download Local Models** panel (`GET /api/model-catalog` and `POST /api/pull-model`) so you can pull models without leaving the browser:
+
+- **Curated RAM-aware presets**: Lists `translategemma:4b` (~3.3 GB, translation, recommended under 16 GB RAM), `translategemma:12b` (~8.1 GB, translation, recommended on 16 GB+ RAM hosts), and `glm-ocr:latest` (~2.2 GB, vision OCR, recommended across all RAM tiers) with `Installed` and `Recommended` status badges.
+- **Custom Ollama model tags**: Accepts any checkpoint tag from the Ollama registry (such as `qwen2.5:7b` or `mistral:7b`) for one-click background pulling.
+- **Live streaming progress**: Polls `GET /api/pull-status/<model>` to report live `MB / GB` byte totals and percentage progress (`0%` to `100%`), then refreshes the model dropdowns and selects the newly pulled model automatically.
 
 ### Prompt Routing by Model Family
 

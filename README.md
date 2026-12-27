@@ -46,6 +46,14 @@ Full documentation, configuration tables, security architecture, and Python API 
 | --- | --- |
 | ![3. Result](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/result.png) | ![3.1 Translation Complete](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/translation_complete.png) |
 
+| 4. System Setup & Dependency Installer | 4.1 Streaming Model Downloader |
+| --- | --- |
+| ![4. System Setup & Dependency Installer](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/setup_wizard.png) | ![4.1 Streaming Model Downloader](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/model_downloader.png) |
+
+| 5. Multi-File Translation Merge | 5.1 Multi-File Converter PDF Merge |
+| --- | --- |
+| ![5. Multi-File Translation Merge](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/multifile_merge.png) | ![5.1 Multi-File Converter PDF Merge](https://raw.githubusercontent.com/anzalks/loctran/main/docs/screenshots/converter_merge.png) |
+
 ---
 
 ## Quick Install
@@ -59,6 +67,8 @@ ollama pull translategemma:4b
 loctran
 # Opens Web UI at http://127.0.0.1:8000
 ```
+
+You can also launch `loctran` right after `pip install loctran` and use the Web UI toolbar **Setup** button or **Get Models** panel to install missing dependencies and download curated (`translategemma:4b`, `translategemma:12b`, `glm-ocr:latest`) or custom Ollama models with live `MB / GB` and percentage progress.
 
 Translate or convert single files, multi-file batches, or merged documents from the terminal:
 
@@ -89,13 +99,13 @@ Each page renders as an image overlaid with positioned translation boxes sized t
 
 - **Operating system**: macOS, Linux, or Windows
 - **Python**: 3.10, 3.11, 3.12, or 3.13
-- **Ollama**: Local daemon listening on `127.0.0.1:11434` ([ollama.com/download](https://ollama.com/download))
+- **Ollama**: Local daemon listening on `127.0.0.1:11434` ([ollama.com/download](https://ollama.com/download), `brew install --cask ollama` on macOS, or `winget install -e --id Ollama.Ollama` on Windows)
 - **Tesseract OCR**:
   - macOS: `brew install tesseract tesseract-lang`
   - Debian / Ubuntu: `sudo apt-get install -y tesseract-ocr tesseract-ocr-all`
   - Windows: [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki) or `choco install tesseract`
 
-On startup, Loctran checks whether an Ollama daemon is already reachable, starts a managed `ollama serve` child process only when none is running, and pulls missing configured models when network access is available.
+On startup, Loctran checks whether an Ollama daemon is already reachable, starts a managed `ollama serve` child process only when none is running, and verifies both the configured translation model and vision OCR model individually when network access is available.
 
 Verify all dependencies with `loctran doctor` (or `loctran-doctor`):
 
@@ -122,8 +132,8 @@ loctran serve
 # -> http://127.0.0.1:8000
 ```
 
-- **Appearance**: Switch between `Light`, `Dark`, and `System` in the top toolbar (persisted in `localStorage`, defaulting to `System` with live OS color-scheme tracking).
-- **Translator**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files (up to 50 MB each) with drag-and-drop append and up/down reordering, customize the **Output Name** (with automatic shared-series detection such as `invoice_01.pdf` + `invoice_02.pdf` -> `invoice` and non-overwriting `_2`/`_3` increments), translate files separately by default into a navigable batch `index.html` report or enable **Merge files into one document** for one continuous report, select source and target languages, toggle **Use Vision Model for OCR** (`glm-ocr`), and cancel running jobs cooperatively at any stage.
+- **Appearance & System Setup**: Switch between `Light`, `Dark`, and `System` in the top toolbar (persisted in `localStorage`, defaulting to `System` with live OS color-scheme tracking), or click **Setup** at any time to inspect and install Tesseract OCR, extra Tesseract language packs, the Ollama runtime, and required models.
+- **Translator & In-UI Model Downloader**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files (up to 50 MB each) with drag-and-drop append and up/down reordering, customize the **Output Name** (with automatic shared-series detection such as `invoice_01.pdf` + `invoice_02.pdf` -> `invoice` and non-overwriting `_2`/`_3` increments), translate files separately by default into a navigable batch `index.html` report or enable **Merge files into one document** for one continuous report, open **Get Models** (`GET /api/model-catalog` and `POST /api/pull-model`) for one-click downloads of RAM-aware presets (`translategemma:4b`, `translategemma:12b` for 16 GB+ hosts, `glm-ocr:latest`) or custom Ollama tags with live streaming `MB / GB` and percentage progress, toggle **Use Vision Model for OCR** (`glm-ocr`), and cancel running jobs cooperatively at any stage.
 - **Converter**: Queue 1 to 50 `.pdf`, `.jpg`, `.jpeg`, or `.png` files, treat your byte size (`KB` or `MB`) as an upper ceiling (`<= target_size`) while maximizing visual fidelity via lossless passthrough, zero-reencode `/DCTDecode` JPEG-to-PDF and lossless `/FlateDecode` RGB/Indexed PNG-to-PDF, dynamic vector preservation with greedy lossless page promotion, 6-probe on-disk binary search across `540..72` DPI (`4:4:4` `Q=68..100` then `4:2:0` `Q=25..86`, with skipped-DPI verification and high-DPI/Flate escalation), and true-color 24-bit PNG scale search before 8-bit palettes in `< 100 MB` `O(1)` page RAM (`16 MP` PDF / `20 MP` image / `26 MP` high-ceiling caps), exporting separate batches (`<base>_converted_batch.zip`) or one-click merged PDFs.
 
 ---

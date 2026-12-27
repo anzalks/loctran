@@ -1,6 +1,6 @@
 # Quickstart
 
-Once Tesseract, Ollama, `glm-ocr`, and `translategemma:4b` are installed, you can translate and convert documents either in the local Web UI or from a terminal.
+You can translate and convert documents either in the local Web UI or from a terminal. If Tesseract, extra OCR language packs, Ollama, or default models are not yet installed, click **Setup** in the Web UI top toolbar or **Get Models** inside **Translator** to install dependencies and stream model downloads (`MB / GB` and `%`) directly in the browser.
 
 ## Translate a Document in the Web UI
 
@@ -14,7 +14,7 @@ loctran
 2. Drop 1 to 50 `.pdf`, `.jpg`, `.jpeg`, `.png`, or `.txt` files (up to 50 MB each) onto the upload zone, or click `+ Add files` to append more documents and reorder them with the up/down controls.
 3. When 2 or more files are queued, leave **Merge files into one document** off (the default) to translate each file separately into a navigable batch `index.html` report, or switch **Merge files into one document** on to combine all queued files in order into one continuous report.
 4. Choose **Source Language** (`Auto-detect` or an explicit ISO language pack such as `French`) and **Target Language** (for example, `English`).
-5. Leave **Use Vision Model for OCR** off for digital PDFs and clean scans, or switch **Use Vision Model for OCR** on to route curved seals, dense tables, and low-contrast scans through `glm-ocr`.
+5. Pick a **Translation Model** (or click **Get Models** to pull curated presets `translategemma:4b`, `translategemma:12b` for 16 GB+ hosts, `glm-ocr:latest`, or any custom Ollama model tag with live streaming `MB / GB` and percentage progress via `GET /api/model-catalog` and `POST /api/pull-model`), and switch **Use Vision Model for OCR** on to route curved seals, dense tables, and low-contrast scans through `glm-ocr`.
 6. Optionally edit **Output Name** to set a custom folder name (numbered series such as `invoice_01.pdf` + `invoice_02.pdf` automatically default to `invoice_batch` or `invoice_merged`).
 7. Click the primary start button to follow the 4-stage progress strip, then click **View Report In Browser**, **View Batch Report**, or **View Merged Report** (or **Show in Finder** / your system file manager) when processing completes.
 
@@ -25,6 +25,22 @@ loctran
 3. When 2 or more files are queued, leave **Merge files into one PDF** off (the default) to convert each file separately under its own byte budget, or switch **Merge files into one PDF** on to combine all queued PDFs and images in order into a single byte-budget-compressed PDF.
 4. Enter a target byte ceiling (`KB` or `MB`), pick the output format (`PDF`, `JPG`, or `PNG`), and optionally enter a custom **Output Name** (Loctran tries lossless passthrough, zero-reencode `/DCTDecode` JPEG-to-PDF, and lossless `/FlateDecode` PNG-to-PDF first, then searches `540..72 DPI` across a continuous two-band ladder of `4:4:4` `Q=68..100` and `4:2:0` `Q=25..86` with greedy lossless page promotion and `< 100 MB` `O(1)`-page-RAM streaming).
 5. Click the primary start button to download the converted file, `<base>_converted_batch.zip` (for separate multi-file batches), `<base>_merged.pdf` (when merged), or `<stem>_compressed_pages.zip` (when exporting a multi-page PDF to images).
+
+::::{container} loctran-gallery
+
+:::{container} loctran-shot-card
+![Multi-file translation merge in the Web UI](screenshots/multifile_merge.png)
+
+**Multi-File Translation Merge** Queue multiple documents in **Translator**, toggle **Merge files into one document**, and save one combined HTML overlay report (`paris_guide_merged.html`).
+:::
+
+:::{container} loctran-shot-card
+![Multi-file PDF merge and compression in Converter](screenshots/converter_merge.png)
+
+**Multi-File PDF Merge & Compression** Queue PDFs and images in **Converter**, toggle **Merge files into one PDF**, and compress the combined document under a target byte ceiling (`site_survey_merged.pdf`).
+:::
+
+::::
 
 ## Translate from the CLI
 

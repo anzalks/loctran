@@ -266,15 +266,16 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     user-select: none;
 }
 
 .toolbar-left {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
+    flex-shrink: 0;
 }
 
 .toolbar-brand-btn {
@@ -388,6 +389,52 @@ body {
 .toolbar-right {
     display: flex;
     align-items: center;
+    gap: 6px;
+}
+
+.toolbar-setup-btn {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--radius-sm);
+    border: var(--hairline) solid var(--separator);
+    background: var(--surface-secondary);
+    color: var(--fg-secondary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 540;
+    display: inline-flex;
+    align-items: center;
+    gap: 4.5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.toolbar-setup-btn:hover {
+    background: var(--surface-tertiary);
+    color: var(--fg);
+}
+
+.toolbar-setup-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2.5px var(--focus-ring);
+}
+
+.toolbar-setup-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--led-live);
+    transition: background-color 160ms ease;
+}
+
+.toolbar-setup-dot[data-setup-dot="ok"] {
+    background: var(--led-live);
+}
+
+.toolbar-setup-dot[data-setup-dot="warn"] {
+    background: var(--warning);
 }
 
 /* --- Native macOS 26px Segmented Controls (Mode & 3-Way Appearance) --- */
@@ -404,13 +451,13 @@ body {
 }
 
 .appearance-segmented {
-    grid-template-columns: repeat(3, minmax(62px, 1fr));
+    grid-template-columns: repeat(3, minmax(56px, 1fr));
     --seg-count: 3;
     --seg-index: 2;
 }
 
 .mode-segmented {
-    grid-template-columns: repeat(2, minmax(74px, 1fr));
+    grid-template-columns: repeat(2, minmax(70px, 1fr));
     --seg-count: 2;
     --seg-index: 0;
 }
@@ -1157,6 +1204,172 @@ body {
     flex-direction: column;
     gap: 1px;
     min-width: 0;
+}
+
+.macos-label-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.model-manager-toggle-btn {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 560;
+    gap: 4px;
+    border-radius: 5px;
+}
+
+.model-manager-toggle-btn[aria-expanded="true"] {
+    background: var(--accent-subtle);
+    border-color: var(--accent-border);
+    color: var(--accent);
+}
+
+/* --- On-Demand Local Model Downloader Card --- */
+.model-manager-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    background: var(--surface-secondary);
+    border-bottom: var(--hairline) solid var(--separator);
+}
+
+.model-manager-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.model-manager-close-btn {
+    height: 24px;
+    padding: 0 10px;
+    font-size: 11.5px;
+    flex-shrink: 0;
+}
+
+.model-preset-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.model-preset-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 10px 14px;
+    border-bottom: var(--hairline) solid var(--separator);
+}
+
+.model-preset-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+
+.model-preset-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.model-preset-name {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+}
+
+.model-role-pill {
+    font-size: 10.5px;
+    font-weight: 540;
+    color: var(--fg-secondary);
+    background: var(--surface-secondary);
+    border: var(--hairline) solid var(--separator);
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.model-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.model-badge.recommended {
+    background: var(--accent-subtle);
+    border: var(--hairline) solid var(--accent-border);
+    color: var(--accent);
+}
+
+.model-badge.installed {
+    background: var(--success-subtle);
+    border: var(--hairline) solid var(--success-border);
+    color: var(--success);
+    padding: 3px 9px;
+    font-size: 11px;
+}
+
+.model-preset-desc {
+    font-size: 11.5px;
+    color: var(--fg-secondary);
+}
+
+.model-preset-action {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+}
+
+.model-custom-row {
+    padding: 10px 14px;
+}
+
+.model-custom-input-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+}
+
+.model-custom-input-group input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.model-custom-input-group .ghost-btn {
+    height: 32px;
+    padding: 0 12px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.model-pull-progress {
+    padding: 10px 14px 12px;
+    border-top: var(--hairline) solid var(--separator);
+    background: var(--surface-secondary);
+}
+
+.model-pull-progress .setup-progress-text {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
 }
 
 .macos-row-label label,
@@ -1974,6 +2187,33 @@ body {
     cursor: default;
 }
 
+.setup-open-models-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 16px;
+    min-height: 34px;
+    background: var(--surface-secondary);
+    color: var(--accent);
+    border: var(--hairline) solid var(--accent-border);
+    border-radius: var(--radius-sm);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 560;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+.setup-open-models-btn:hover {
+    background: var(--accent-subtle);
+}
+
+.setup-open-models-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2.5px var(--focus-ring);
+}
+
 .setup-skip {
     background: none;
     border: none;
@@ -2096,6 +2336,29 @@ body {
         min-height: 44px;
     }
 
+    .model-preset-row {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+    }
+
+    .model-preset-action {
+        width: 100%;
+    }
+
+    .model-preset-action .setup-action-btn {
+        width: 100%;
+    }
+
+    .model-custom-input-group {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .model-custom-input-group .ghost-btn {
+        width: 100%;
+    }
+
     /* >= 44px Touch Targets on Mobile */
     .btn-primary,
     .btn-secondary,
@@ -2109,7 +2372,12 @@ body {
     .setup-install-all,
     .btn-cancel,
     .btn-link,
-    .toolbar-back-btn {
+    .toolbar-back-btn,
+    .toolbar-setup-btn,
+    .setup-open-models-btn,
+    .ollama-status-banner .pull-btn,
+    .model-manager-toggle-btn,
+    .model-manager-close-btn {
         min-height: 44px;
     }
 

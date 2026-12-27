@@ -56,7 +56,7 @@ Install Tesseract with the [UB Mannheim Windows installer](https://github.com/UB
 
 ## 3. Install Ollama and Default Models
 
-Download Ollama from [ollama.com/download](https://ollama.com/download) or install it with your package manager (`brew install --cask ollama` on macOS, or the official Linux install script). Once the `ollama` daemon is listening on `127.0.0.1:11434`, pull the default vision OCR and translation models:
+Download Ollama from [ollama.com/download](https://ollama.com/download) or install it with your package manager (`brew install --cask ollama` on macOS, `apt`/`dnf`/`pacman` or the official Linux install script on Linux, and `winget install -e --id Ollama.Ollama` or `choco install ollama -y` on Windows). When `ollama` is not yet on `PATH` after installation, Loctran automatically probes `/opt/homebrew/bin/ollama`, `/usr/local/bin/ollama`, and `/Applications/Ollama.app/Contents/Resources/ollama` on macOS as well as `%LOCALAPPDATA%\Programs\Ollama\ollama.exe` on Windows. Once the `ollama` daemon is listening on `127.0.0.1:11434`, pull the default vision OCR and translation models in a terminal (or download them with live `MB / GB` and percentage progress from **Get Models** in the Web UI):
 
 ```bash
 ollama pull glm-ocr
@@ -85,6 +85,24 @@ The command exits with status `0` when all five checks pass and status `1` with 
 
 ## First-Run Configuration and Setup Wizard
 
-On first launch, Loctran writes `~/.loctran/config.toml` (or `$LOCTRAN_HOME/config.toml` when `LOCTRAN_HOME` is set) with default model tags, port `8000`, and a batch size of 5 segments. If the Web UI opens while Tesseract, Ollama, or a configured model is missing, an in-browser setup checklist offers one-click Ollama model pulls and exact package-manager install commands for your operating system.
+On first launch, Loctran writes `~/.loctran/config.toml` (or `$LOCTRAN_HOME/config.toml` when `LOCTRAN_HOME` is set) with default model tags, port `8000`, and a batch size of 5 segments, and checks both the configured translation model and vision OCR model individually at startup so unrelated local Ollama models never mask missing defaults.
+
+If Tesseract, Ollama, or a required model is missing when the Web UI opens, the System Setup modal launches automatically, and you can reopen it immediately at any time from the top toolbar **Setup** button (`#toolbar-setup-btn`, which displays an amber status dot whenever `/api/system-check` detects a missing dependency). From **Setup** (or from the inline Translator repair banner when a non-English source language is chosen on an English-only Tesseract setup), you can inspect or install **Tesseract OCR**, **extra Tesseract language packs** (`tesseract-langs` via `brew install tesseract-lang`, `apt-get install -y tesseract-ocr-all`, `dnf` language packs, or `pacman -S --noconfirm tesseract-data`), the **Ollama Runtime** (`brew`, Linux package managers or official install script, and Windows `winget` / `choco` with copyable manual fallback commands), and required models with live streaming `MB / GB` and percentage progress, or click **Manage & Download Models** to jump straight into the Translator model manager. Inside **Translator**, clicking **Get Models** opens an on-demand model downloader (`GET /api/model-catalog` and `POST /api/pull-model`) for curated RAM-aware presets (`translategemma:4b`, `translategemma:12b`, `glm-ocr:latest`) and custom Ollama tags.
+
+::::{container} loctran-gallery
+
+:::{container} loctran-shot-card
+![System Setup modal opened from the Web UI toolbar](screenshots/setup_wizard.png)
+
+**System Setup & Dependency Installer** Open **Setup** from the top toolbar on any screen to inspect or install Tesseract OCR, extra OCR language packs, the Ollama runtime, and default models, or jump directly to **Manage & Download Models**.
+:::
+
+:::{container} loctran-shot-card
+![In-UI Download Local Models panel with live streaming progress](screenshots/model_downloader.png)
+
+**On-Demand Streaming Model Downloader** Pull RAM-aware presets (`translategemma:4b`, `translategemma:12b` for 16 GB+ hosts, and `glm-ocr:latest`) or custom Ollama model tags with live `MB / GB` and percentage progress.
+:::
+
+::::
 
 Continue to [Quickstart](quickstart.md) to run your first translation or document conversion.

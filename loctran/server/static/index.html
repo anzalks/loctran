@@ -5,12 +5,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Loctran</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=0.1.8">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#F5F3F7" id="meta-theme-color">
     <link rel="icon" type="image/svg+xml" href="logo-mark.svg">
     <link rel="apple-touch-icon" href="logo.png">
-    <script src="app.js" defer></script>
+    <script src="app.js?v=0.1.8" defer></script>
 </head>
 
 <body>
@@ -57,7 +57,7 @@
                 </svg>
             </div>
             <h2 id="setup-wizard-title">First-Run Setup</h2>
-            <p class="setup-subtitle">Loctran executes locally on this machine. Install missing engines in one click.</p>
+            <p class="setup-subtitle" id="setup-wizard-subtitle">Loctran executes locally on this machine. Install missing engines in one click.</p>
 
             <div class="setup-checklist" id="setup-checklist">
                 <div class="setup-item" id="si-tesseract">
@@ -71,6 +71,18 @@
                         <span class="setup-detail" id="sd-tesseract">Checking...</span>
                     </div>
                     <button type="button" class="setup-action-btn" data-comp="tesseract">Install</button>
+                </div>
+                <div class="setup-item" id="si-tesseract-langs">
+                    <span class="setup-icon" data-comp="tesseract-langs" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                            <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.5"></circle>
+                        </svg>
+                    </span>
+                    <div class="setup-info">
+                        <strong>OCR Language Packs</strong>
+                        <span class="setup-detail" id="sd-tesseract-langs">Checking...</span>
+                    </div>
+                    <button type="button" class="setup-action-btn" data-comp="tesseract-langs" style="display: none;">Install</button>
                 </div>
                 <div class="setup-item" id="si-ollama">
                     <span class="setup-icon" data-comp="ollama" aria-hidden="true">
@@ -113,6 +125,13 @@
 
             <div class="setup-buttons">
                 <button type="button" class="setup-install-all" id="setup-install-all-btn">Install All</button>
+                <button type="button" class="setup-open-models-btn" id="setup-open-models-btn">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M8 2.5v7.5M5 7.2 8 10.2l3-3M3 13h10"></path>
+                    </svg>
+                    <span>Manage &amp; Download Models</span>
+                </button>
                 <button type="button" class="setup-skip" id="setup-skip-btn">Skip for now</button>
             </div>
         </div>
@@ -186,8 +205,21 @@
                     </div>
                 </div>
 
-                <!-- Right: Standard macOS 26px 3-Way Appearance Segmented Control -->
+                <!-- Right: Setup Re-Entry & Standard macOS 26px 3-Way Appearance Segmented Control -->
                 <div class="toolbar-right">
+                    <button type="button" id="toolbar-setup-btn" class="toolbar-setup-btn"
+                        title="System Setup &amp; Models" aria-label="System Setup &amp; Models">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"></path>
+                            <circle cx="5.5" cy="4.5" r="1.45" fill="var(--surface)"></circle>
+                            <circle cx="10.5" cy="8" r="1.45" fill="var(--surface)"></circle>
+                            <circle cx="6.5" cy="11.5" r="1.45" fill="var(--surface)"></circle>
+                        </svg>
+                        <span>Setup</span>
+                        <span id="toolbar-setup-dot" class="toolbar-setup-dot" data-setup-dot="ok"
+                            aria-hidden="true"></span>
+                    </button>
                     <div id="appearance-control" class="segmented-control appearance-segmented" role="radiogroup"
                         aria-label="Appearance" style="--seg-index: 2;">
                         <span class="segmented-thumb" aria-hidden="true"></span>
@@ -488,6 +520,12 @@
                             <span class="status-text"></span>
                         </div>
 
+                        <!-- Tesseract OCR & Language-Pack status banner -->
+                        <div id="tesseract-status" class="ollama-status-banner warning" style="display: none;">
+                            <span class="status-icon"></span>
+                            <span class="status-text"></span>
+                        </div>
+
                         <!-- Hardware large-model warning -->
                         <div id="startup-warning-banner" class="startup-warning-banner" style="display: none;">
                             <div class="startup-warning-copy">
@@ -501,7 +539,19 @@
                             <!-- Row 1: Translation Model -->
                             <div class="macos-row">
                                 <div class="macos-row-label">
-                                    <label for="translate-model">Translation Model</label>
+                                    <div class="macos-label-head">
+                                        <label for="translate-model">Translation Model</label>
+                                        <button type="button" id="open-model-manager-btn"
+                                            class="ghost-btn model-manager-toggle-btn" aria-expanded="false"
+                                            aria-controls="model-manager-panel">
+                                            <svg width="11" height="11" viewBox="0 0 16 16" fill="none"
+                                                stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+                                                stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M8 2.5v7.5M5 7.2 8 10.2l3-3M3 13h10"></path>
+                                            </svg>
+                                            <span>Get Models</span>
+                                        </button>
+                                    </div>
                                     <span class="macos-row-hint">Local Ollama LLM used for text segments</span>
                                 </div>
                                 <div class="macos-row-control control-group">
@@ -676,7 +726,13 @@
                             <!-- Conditional Row 4: Vision Model Selector -->
                             <div id="vision-row" class="macos-row vision-row" style="display: none;">
                                 <div class="macos-row-label">
-                                    <label for="vision-model">OCR Vision Model</label>
+                                    <div class="macos-label-head">
+                                        <label for="vision-model">OCR Vision Model</label>
+                                        <button type="button" id="vision-get-models-btn"
+                                            class="ghost-btn model-manager-toggle-btn" style="display: none;">
+                                            <span>+ Get models</span>
+                                        </button>
+                                    </div>
                                     <span class="macos-row-hint">Multimodal model for segment recognition</span>
                                 </div>
                                 <div class="macos-row-control control-group">
@@ -684,6 +740,41 @@
                                         <option value="">Loading models…</option>
                                     </select>
                                 </div>
+                            </div>
+                        </div>
+
+                        <!-- On-Demand Local Model Downloader (collapsed by default) -->
+                        <div id="model-manager-panel" class="macos-group control-full model-manager-panel"
+                            style="display: none;">
+                            <div class="model-manager-header">
+                                <div class="model-manager-title-wrap">
+                                    <span class="macos-label-title">Download Local Models</span>
+                                    <span id="model-manager-ram-hint" class="macos-row-hint">Pulled directly from Ollama
+                                        onto this machine</span>
+                                </div>
+                                <button type="button" id="close-model-manager-btn"
+                                    class="ghost-btn model-manager-close-btn"
+                                    aria-label="Close model downloader">Done</button>
+                            </div>
+
+                            <div id="model-preset-list" class="model-preset-list" role="list"></div>
+
+                            <div class="macos-row model-custom-row">
+                                <div class="control-group model-custom-input-group">
+                                    <input type="text" id="custom-model-input"
+                                        placeholder="Pull any Ollama model tag (e.g. qwen2.5:7b)" maxlength="120"
+                                        autocomplete="off" spellcheck="false" aria-label="Custom Ollama model tag">
+                                    <button type="button" id="custom-model-pull-btn" class="ghost-btn">Pull
+                                        Model</button>
+                                </div>
+                            </div>
+
+                            <div id="model-pull-progress" class="model-pull-progress" style="display: none;"
+                                aria-live="polite">
+                                <div class="setup-progress-bar">
+                                    <div id="model-pull-bar" class="setup-progress-fill"></div>
+                                </div>
+                                <p id="model-pull-text" class="setup-progress-text"></p>
                             </div>
                         </div>
                     </div>

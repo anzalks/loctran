@@ -2996,3 +2996,287 @@ class TestBatchProcessAndConvertEndpoints:
         assert "rawReduction !== '0%'" in show_block
         assert "rawReduction !== '0.0%'" in show_block
         assert "reductionPct > 0" in show_block
+
+    def test_model_catalog_streaming_pull_tesseract_langs_and_ui_setup_downloader(
+        self, client
+    ):
+        import re
+        import threading
+        import time
+
+        from loctran.server import server as srv
+
+        # 1. GET /api/model-catalog: RAM-aware recommended & normalized installed flags + tesseract_langs
+        with (
+            patch("loctran.server.server.estimate_system_ram_gb", return_value=8.0),
+            patch(
+                "loctran.setup_deps.check_tesseract",
+                return_value={
+                    "installed": True,
+                    "detail": "5.5.0",
+                    "langs": ["eng", "osd"],
+                },
+            ),
+            patch(
+                "loctran.setup_deps.check_ollama",
+                return_value={"installed": True, "running": True, "detail": "ok"},
+            ),
+            patch(
+                "loctran.server.server.list_local_models",
+                return_value=["translategemma:4b", "glm-ocr"],
+            ),
+        ):
+            r_cat8 = client.get("/api/model-catalog")
+        assert r_cat8.status_code == 200
+        cat8 = r_cat8.json()
+        assert cat8["ram_gb"] == 8.0
+        assert cat8["ollama_running"] is True
+        assert cat8["tesseract_installed"] is True
+        assert cat8["tesseract_langs"] == ["eng", "osd"]
+        by_name8 = {p["name"]: p for p in cat8["presets"]}
+        assert by_name8["translategemma:4b"]["recommended"] is True
+        assert by_name8["translategemma:4b"]["installed"] is True
+        assert by_name8["translategemma:12b"]["recommended"] is False
+        assert by_name8["translategemma:12b"]["installed"] is False
+        assert by_name8["glm-ocr:latest"]["recommended"] is True
+        assert by_name8["glm-ocr:latest"]["installed"] is True
+
+        with (
+            patch("loctran.server.server.estimate_system_ram_gb", return_value=32.0),
+            patch(
+                "loctran.setup_deps.check_tesseract",
+                return_value={"installed": False, "detail": "no", "langs": []},
+            ),
+            patch(
+                "loctran.setup_deps.check_ollama",
+                return_value={"installed": False, "running": False, "detail": "no"},
+            ),
+        ):
+            r_cat32 = client.get("/api/model-catalog")
+        assert r_cat32.status_code == 200
+        cat32 = r_cat32.json()
+        by_name32 = {p["name"]: p for p in cat32["presets"]}
+        assert by_name32["translategemma:12b"]["recommended"] is True
+        assert by_name32["translategemma:4b"]["recommended"] is False
+        assert all(p["installed"] is False for p in cat32["presets"])
+
+        # 2. Streaming POST /api/pull-model + GET /api/pull-status/{model}
+        mid_emitted = threading.Event()
+        allow_finish = threading.Event()
+
+        def _fake_stream_pull(model_name: str, progress_callback=None) -> bool:
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "model": model_name,
+                        "status": "downloading",
+                        "completed": 1_200_000_000,
+                        "total": 3_300_000_000,
+                        "percent": 36,
+                        "detail": f"Downloading {model_name} — 1.1 GB / 3.1 GB (36%)",
+                    }
+                )
+            mid_emitted.set()
+            allow_finish.wait(timeout=3.0)
+            return True
+
+        saved_global_pull = dict(srv._pull_status)
+        srv._model_pull_status.pop("translategemma:4b", None)
+        srv._pull_status.update(
+            {
+                "status": "models_missing",
+                "detail": "Missing: translategemma:4b",
+                "missing": "translategemma:4b",
+            }
+        )
+        try:
+            with patch(
+                "loctran.model_policy.pull_model", side_effect=_fake_stream_pull
+            ):
+                rp = client.post("/api/pull-model", json={"model": "translategemma:4b"})
+                assert rp.status_code == 200
+                assert mid_emitted.wait(timeout=2.0)
+
+                mid_st = client.get("/api/pull-status/translategemma:4b").json()
+                assert mid_st["status"] == "pulling"
+                assert mid_st["percent"] == 36
+                assert mid_st["completed"] == 1_200_000_000
+                assert mid_st["total"] == 3_300_000_000
+                assert "36%" in mid_st["detail"]
+
+                # Duplicate POST while pulling returns current in-flight state idempotently
+                rp_dup = client.post(
+                    "/api/pull-model", json={"model": "translategemma:4b"}
+                )
+                assert rp_dup.status_code == 200
+                assert rp_dup.json()["status"] == "pulling"
+
+                allow_finish.set()
+                for _ in range(40):
+                    done_st = client.get("/api/pull-status/translategemma:4b").json()
+                    if done_st.get("status") == "done":
+                        break
+                    time.sleep(0.02)
+                assert done_st["status"] == "done"
+                assert done_st["percent"] == 100
+                assert done_st["completed"] == 3_300_000_000
+                assert done_st["total"] == 3_300_000_000
+                assert srv._pull_status["status"] == "ready"
+                assert "missing" not in srv._pull_status
+        finally:
+            allow_finish.set()
+            srv._model_pull_status.pop("translategemma:4b", None)
+            srv._pull_status.clear()
+            srv._pull_status.update(saved_global_pull)
+
+        # 3. POST /api/setup/install {component: "tesseract-langs"}
+        srv._setup_progress["running"] = False
+        with patch(
+            "loctran.setup_deps.install_tesseract_langs",
+            return_value={
+                "success": True,
+                "detail": "Installed tesseract-lang via Homebrew",
+            },
+        ) as mock_inst_langs:
+            r_inst = client.post(
+                "/api/setup/install", json={"component": "tesseract-langs"}
+            )
+            assert r_inst.status_code == 200
+            assert r_inst.json() == {
+                "started": True,
+                "component": "tesseract-langs",
+            }
+            for _ in range(40):
+                sp = client.get("/api/setup/progress").json()
+                if sp.get("done") is True and not sp.get("running"):
+                    break
+                time.sleep(0.02)
+            assert sp["done"] is True
+            assert sp["percent"] == 100
+            assert sp["result"]["success"] is True
+            mock_inst_langs.assert_called_once()
+
+        # 4. Static UI DOM & JS assertions (#183)
+        static_dir = Path(srv.__file__).resolve().parent / "static"
+        html_src = (static_dir / "index.html").read_text(encoding="utf-8")
+        js_src = (static_dir / "app.js").read_text(encoding="utf-8")
+
+        for dom_id in (
+            "toolbar-setup-btn",
+            "toolbar-setup-dot",
+            "si-tesseract-langs",
+            "tesseract-status",
+            "open-model-manager-btn",
+            "model-manager-panel",
+            "custom-model-input",
+            "model-pull-progress",
+        ):
+            assert f'id="{dom_id}"' in html_src, f"Missing #{dom_id} in index.html"
+
+        assert 'data-comp="tesseract-langs"' in html_src
+        for js_token in (
+            "toolbar-setup-btn",
+            "toolbar-setup-dot",
+            "tesseract-langs",
+            "tesseract-status",
+            "open-model-manager-btn",
+            "model-manager-panel",
+            "custom-model-input",
+            "model-pull-progress",
+            "/api/model-catalog",
+        ):
+            assert js_token in js_src, f"Missing {js_token} wiring in app.js"
+
+        for forbidden_sink in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            assert forbidden_sink not in js_src
+
+        assert not re.search(r"\bon[a-z]+\s*=", html_src, re.IGNORECASE)
+        emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+        assert not emoji_re.search(html_src)
+        assert not emoji_re.search(js_src)
+
+    def test_cache_control_revalidation_asset_versioning_and_setup_modal_ui(
+        self, client, tmp_path
+    ):
+        import re
+        import sys
+
+        if sys.version_info >= (3, 11):
+            import tomllib
+        else:
+            import tomli as tomllib  # type: ignore[no-redef]
+
+        import loctran
+        from loctran.server import server as srv
+
+        # 1. Cache-Control: no-cache only on UI shell + script/stylesheet/manifest routes
+        for revalidate_path in (
+            "/",
+            "/index.html",
+            "/app.js",
+            "/style.css",
+            "/manifest.json",
+        ):
+            r_rv = client.get(revalidate_path)
+            assert r_rv.status_code == 200, revalidate_path
+            assert r_rv.headers.get("cache-control") == "no-cache", revalidate_path
+
+        for plain_path in ("/logo.png", "/health"):
+            r_plain = client.get(plain_path)
+            assert r_plain.status_code == 200, plain_path
+            assert "cache-control" not in r_plain.headers, plain_path
+
+        # Query-string cache-busted URLs map to the same static files
+        assert client.get("/app.js?v=0.1.8").status_code == 200
+        assert client.get("/style.css?v=0.1.8").status_code == 200
+
+        view_dir = tmp_path / "view_job_dir"
+        view_dir.mkdir()
+        (view_dir / "report.html").write_text("<html>ok</html>", encoding="utf-8")
+        view_jid = "cache-view-job"
+        srv.jobs[view_jid] = {
+            "id": view_jid,
+            "job_type": "translate",
+            "status": "completed",
+            "result_path": str(view_dir),
+            "created_at": time.time(),
+        }
+        try:
+            r_view = client.get(f"/view/{view_jid}/report.html")
+            assert r_view.status_code == 200
+            assert "cache-control" not in r_view.headers
+        finally:
+            srv.jobs.pop(view_jid, None)
+
+        # 2. index.html cache-busting ?v= versions equal pyproject.toml / loctran.__version__
+        static_dir = Path(srv.__file__).resolve().parent / "static"
+        html_src = (static_dir / "index.html").read_text(encoding="utf-8")
+        js_src = (static_dir / "app.js").read_text(encoding="utf-8")
+
+        css_versions = re.findall(r'href="style\.css\?v=([^"]+)"', html_src)
+        js_versions = re.findall(r'src="app\.js\?v=([^"]+)"', html_src)
+        assert css_versions and js_versions
+        assert set(css_versions) == set(js_versions) == {loctran.__version__}
+
+        pyproject_path = Path(loctran.__file__).resolve().parent.parent / (
+            "pyproject.toml"
+        )
+        if pyproject_path.is_file():
+            py_ver = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))[
+                "project"
+            ]["version"]
+            assert set(css_versions) == {py_ver}
+
+        # 3. Setup modal UI: shortcut button, title switch, failure message, silent re-check
+        assert 'id="setup-open-models-btn"' in html_src
+        assert 'id="setup-wizard-title">First-Run Setup<' in html_src
+        assert "setup-open-models-btn" in js_src
+        assert "'First-Run Setup'" in js_src
+        assert "'System Setup'" in js_src
+        assert (
+            "Could not query local server (/api/system-check). "
+            "Restart loctran in your terminal and click Re-check." in js_src
+        )
+        assert "setupCheck('silent')" in js_src
+        for forbidden_sink in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            assert forbidden_sink not in js_src

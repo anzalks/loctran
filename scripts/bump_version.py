@@ -121,6 +121,28 @@ def update_docs(repo_root: Path, old_version: str, new_version: str) -> list[Pat
     return changed_files
 
 
+def update_static_asset_versions(
+    repo_root: Path, old_version: str, new_version: str
+) -> list[Path]:
+    """Rotate ``style.css?v=`` / ``app.js?v=`` cache-busting query strings.
+
+    Only touches ``loctran/server/static/index.html`` and only replaces the
+    exact old version string, so unrelated query parameters stay intact.
+    """
+    index_html = repo_root / "loctran" / "server" / "static" / "index.html"
+    if not index_html.exists():
+        return []
+    asset_re = re.compile(
+        r"((?:style\.css|app\.js)\?v=)" + re.escape(old_version) + r"(?![\w.])"
+    )
+    content = read_text(index_html)
+    updated = asset_re.sub(rf"\g<1>{new_version}", content)
+    if updated == content:
+        return []
+    write_text(index_html, updated)
+    return [index_html]
+
+
 def check_changelog(repo_root: Path, new_version: str) -> Path:
     """Require a CHANGELOG section for the new version before releasing."""
     changelog = repo_root / "CHANGELOG.md"
@@ -279,10 +301,13 @@ def bump_version(
     if not release_current:
         update_pyproject(pyproject_path, new_version)
         changed_docs = update_docs(repo_root, current_version, new_version)
+        changed_assets = update_static_asset_versions(
+            repo_root, current_version, new_version
+        )
 
         # NOTE: loctran/__init__.py is intentionally not touched — it reads
         # the version from installed package metadata (importlib.metadata).
-        files_to_stage = sorted({pyproject_path, *changed_docs})
+        files_to_stage = sorted({pyproject_path, *changed_docs, *changed_assets})
 
         run(
             [

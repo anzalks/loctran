@@ -292,6 +292,8 @@
     // --- Core DOM References ---
     const engineLed = document.getElementById('engine-led');
     const toolbarHomeBtn = document.getElementById('toolbar-home-btn');
+    const toolbarSetupBtn = document.getElementById('toolbar-setup-btn');
+    const toolbarSetupDot = document.getElementById('toolbar-setup-dot');
     const toolbarNav = document.getElementById('toolbar-nav');
     const modeSwitcher = document.getElementById('mode-switcher');
     const modeSegmentedThumb = document.getElementById('mode-segmented-thumb');
@@ -335,6 +337,7 @@
     const translatorControls = document.getElementById('translator-controls');
     const converterControls = document.getElementById('converter-controls');
     const ollamaStatusEl = document.getElementById('ollama-status');
+    const tesseractStatusEl = document.getElementById('tesseract-status');
     const startupWarningBanner = document.getElementById('startup-warning-banner');
     const dismissStartupWarningBtn = document.getElementById('dismiss-startup-warning');
     const translateModelSel = document.getElementById('translate-model');
@@ -343,6 +346,17 @@
     const aiOcrCheckbox = document.getElementById('ai-ocr-checkbox');
     const visionRow = document.getElementById('vision-row');
     const visionModelSel = document.getElementById('vision-model');
+    const openModelManagerBtn = document.getElementById('open-model-manager-btn');
+    const visionGetModelsBtn = document.getElementById('vision-get-models-btn');
+    const closeModelManagerBtn = document.getElementById('close-model-manager-btn');
+    const modelManagerPanel = document.getElementById('model-manager-panel');
+    const modelManagerRamHint = document.getElementById('model-manager-ram-hint');
+    const modelPresetList = document.getElementById('model-preset-list');
+    const customModelInput = document.getElementById('custom-model-input');
+    const customModelPullBtn = document.getElementById('custom-model-pull-btn');
+    const modelPullProgress = document.getElementById('model-pull-progress');
+    const modelPullBar = document.getElementById('model-pull-bar');
+    const modelPullText = document.getElementById('model-pull-text');
 
     const sizeInput = document.getElementById('size-input');
     const sizeUnitSel = document.getElementById('size-unit');
@@ -690,6 +704,7 @@
             converterControls.style.display = 'none';
             loadModels();
             pollOllamaStatus();
+            updateTesseractBanner();
         } else {
             featureTitle.textContent = 'PDF Converter';
             if (featureSubtitle) {
@@ -861,48 +876,474 @@
         });
     }
 
-    async function pullModel(modelName, btn) {
+    // --- System Dependency State, Tesseract Notice & On-Demand Model Downloader ---
+    const systemState = {
+        checked: false,
+        all_ok: true,
+        tesseract_installed: true,
+        tesseract_langs: [],
+        ollama_running: true,
+    };
+
+    const DEFAULT_MODEL_PRESETS = [
+        {
+            name: 'translategemma:4b',
+            role: 'translation',
+            size_label: '~3.3 GB',
+            min_ram_gb: 6,
+            recommended: true,
+            installed: false,
+            description: 'Fast, accurate local translation across 100+ languages',
+        },
+        {
+            name: 'translategemma:12b',
+            role: 'translation',
+            size_label: '~8.1 GB',
+            min_ram_gb: 14,
+            recommended: false,
+            installed: false,
+            description: 'Higher-accuracy translation for 16 GB+ RAM machines',
+        },
+        {
+            name: 'glm-ocr:latest',
+            role: 'vision',
+            size_label: '~2.2 GB',
+            min_ram_gb: 4,
+            recommended: true,
+            installed: false,
+            description: 'Vision OCR for complex scans, dense tables, and low contrast',
+        },
+    ];
+
+    const activeModelPulls = new Map();
+
+    function normalizeModelTag(tag) {
+        return String(tag || '')
+            .trim()
+            .toLowerCase()
+            .replace(/:latest$/, '');
+    }
+
+    function isModelInSelect(sel, modelName) {
+        if (!sel || !modelName) return false;
+        const target = normalizeModelTag(modelName);
+        if (!target) return false;
+        return Array.from(sel.options).some(
+            (opt) => opt.value && normalizeModelTag(opt.value) === target
+        );
+    }
+
+    function selectDownloadedModel(modelName, preferredRole) {
+        const target = normalizeModelTag(modelName);
+        if (!target) return;
+        const pickIn = (sel) => {
+            if (!sel) return false;
+            const found = Array.from(sel.options).find(
+                (opt) => opt.value && normalizeModelTag(opt.value) === target
+            );
+            if (found) {
+                sel.value = found.value;
+                return true;
+            }
+            return false;
+        };
+
+        const looksVision =
+            preferredRole === 'vision' ||
+            target.includes('ocr') ||
+            target.includes('vl') ||
+            target.includes('llava') ||
+            target.includes('vision');
+
+        if (looksVision) {
+            if (!pickIn(visionModelSel)) {
+                pickIn(translateModelSel);
+            }
+        } else if (!pickIn(translateModelSel)) {
+            pickIn(visionModelSel);
+        }
+        updateStartBtn();
+    }
+
+    function updateTesseractBanner() {
+        if (!tesseractStatusEl || !systemState.checked) return;
+        const iconContainer = tesseractStatusEl.querySelector('.status-icon');
+        const textContainer = tesseractStatusEl.querySelector('.status-text');
+        clearChildren(iconContainer);
+        clearChildren(textContainer);
+
+        if (!systemState.tesseract_installed) {
+            tesseractStatusEl.className = 'ollama-status-banner warning';
+            tesseractStatusEl.style.display = 'flex';
+            iconContainer.appendChild(createSvgIcon('alert'));
+            textContainer.appendChild(
+                document.createTextNode('Tesseract OCR is not installed. ')
+            );
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pull-btn';
+            btn.textContent = 'Install Tesseract';
+            btn.addEventListener('click', () => {
+                if (setupWizard) setupWizard.style.display = 'flex';
+                setupInstall('tesseract', btn);
+            });
+            textContainer.appendChild(btn);
+            return;
+        }
+
+        const langs = Array.isArray(systemState.tesseract_langs)
+            ? systemState.tesseract_langs
+            : [];
+        const srcLang = sourceLangSel ? sourceLangSel.value : 'auto';
+        if (
+            langs.length > 0 &&
+            langs.length <= 2 &&
+            srcLang &&
+            srcLang !== 'auto' &&
+            srcLang !== 'en'
+        ) {
+            tesseractStatusEl.className = 'ollama-status-banner warning';
+            tesseractStatusEl.style.display = 'flex';
+            iconContainer.appendChild(createSvgIcon('alert'));
+            textContainer.appendChild(
+                document.createTextNode(
+                    'Extra Tesseract language packs may be needed for this language. '
+                )
+            );
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pull-btn';
+            btn.textContent = 'Install Language Packs';
+            btn.addEventListener('click', () => {
+                if (setupWizard) setupWizard.style.display = 'flex';
+                setupInstall('tesseract-langs', btn);
+            });
+            textContainer.appendChild(btn);
+            return;
+        }
+
+        tesseractStatusEl.style.display = 'none';
+    }
+
+    if (sourceLangSel) {
+        sourceLangSel.addEventListener('change', updateTesseractBanner);
+    }
+
+    function isModelManagerOpen() {
+        return Boolean(modelManagerPanel && modelManagerPanel.style.display !== 'none');
+    }
+
+    function toggleModelManager(forceState) {
+        if (!modelManagerPanel) return;
+        const nextOpen =
+            typeof forceState === 'boolean' ? forceState : !isModelManagerOpen();
+        modelManagerPanel.style.display = nextOpen ? 'block' : 'none';
+        if (openModelManagerBtn) {
+            openModelManagerBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+        }
+        if (nextOpen) {
+            loadModelCatalog();
+        }
+    }
+
+    function renderModelPresets(presets) {
+        if (!modelPresetList) return;
+        clearChildren(modelPresetList);
+
+        for (const preset of presets) {
+            const modelTag = String(
+                (preset && (preset.name || preset.model || preset.tag)) || ''
+            ).trim();
+            if (!modelTag) continue;
+
+            const row = document.createElement('div');
+            row.className = 'model-preset-row';
+            row.setAttribute('role', 'listitem');
+
+            const info = document.createElement('div');
+            info.className = 'model-preset-info';
+
+            const head = document.createElement('div');
+            head.className = 'model-preset-head';
+
+            const nameEl = document.createElement('span');
+            nameEl.className = 'model-preset-name';
+            nameEl.textContent = modelTag;
+            head.appendChild(nameEl);
+
+            const roleLabel = preset.role === 'vision' ? 'Vision OCR' : 'Translation';
+            const sizePart = preset.size_label ? ` \u00b7 ${String(preset.size_label)}` : '';
+            const rolePill = document.createElement('span');
+            rolePill.className = 'model-role-pill';
+            rolePill.textContent = `${roleLabel}${sizePart}`;
+            head.appendChild(rolePill);
+
+            if (preset.recommended) {
+                const recBadge = document.createElement('span');
+                recBadge.className = 'model-badge recommended';
+                recBadge.textContent = 'Recommended';
+                head.appendChild(recBadge);
+            }
+
+            info.appendChild(head);
+
+            if (preset.description) {
+                const descEl = document.createElement('span');
+                descEl.className = 'model-preset-desc';
+                descEl.textContent = String(preset.description);
+                info.appendChild(descEl);
+            }
+
+            const actionWrap = document.createElement('div');
+            actionWrap.className = 'model-preset-action';
+
+            const normKey = normalizeModelTag(modelTag);
+            const isPulling = activeModelPulls.has(normKey);
+            const isInstalled =
+                Boolean(preset.installed) ||
+                isModelInSelect(translateModelSel, modelTag) ||
+                isModelInSelect(visionModelSel, modelTag);
+
+            if (isInstalled && !isPulling) {
+                const instBadge = document.createElement('span');
+                instBadge.className = 'model-badge installed';
+                instBadge.appendChild(createSvgIcon('check'));
+                const lbl = document.createElement('span');
+                lbl.textContent = 'Installed';
+                instBadge.appendChild(lbl);
+                actionWrap.appendChild(instBadge);
+            } else {
+                const dlBtn = document.createElement('button');
+                dlBtn.type = 'button';
+                dlBtn.className = 'setup-action-btn model-download-btn';
+                dlBtn.setAttribute('data-model', modelTag);
+                if (isPulling) {
+                    const activeState = activeModelPulls.get(normKey);
+                    dlBtn.disabled = true;
+                    dlBtn.textContent =
+                        activeState && activeState.percent > 0
+                            ? `Pulling ${activeState.percent}%...`
+                            : 'Pulling...';
+                } else {
+                    dlBtn.textContent = 'Download';
+                }
+                dlBtn.addEventListener('click', () =>
+                    pullModel(modelTag, dlBtn, {
+                        role: preset.role,
+                        fromManager: true,
+                        defaultLabel: 'Download',
+                    })
+                );
+                actionWrap.appendChild(dlBtn);
+            }
+
+            row.appendChild(info);
+            row.appendChild(actionWrap);
+            modelPresetList.appendChild(row);
+        }
+    }
+
+    async function loadModelCatalog() {
+        let presets = DEFAULT_MODEL_PRESETS.map((p) => ({ ...p }));
+        try {
+            const res = await fetch('/api/model-catalog');
+            if (res.ok) {
+                const data = await res.json();
+                if (typeof data.tesseract_installed === 'boolean') {
+                    systemState.checked = true;
+                    systemState.tesseract_installed = data.tesseract_installed;
+                }
+                if (Array.isArray(data.tesseract_langs)) {
+                    systemState.tesseract_langs = data.tesseract_langs;
+                }
+                if (typeof data.ollama_running === 'boolean') {
+                    systemState.ollama_running = data.ollama_running;
+                }
+                updateTesseractBanner();
+
+                if (modelManagerRamHint && Number(data.ram_gb) > 0) {
+                    modelManagerRamHint.textContent =
+                        `Detected ${Math.round(Number(data.ram_gb))} GB system RAM \u00b7 pulled directly via local Ollama`;
+                }
+                if (Array.isArray(data.presets) && data.presets.length > 0) {
+                    presets = data.presets;
+                }
+            }
+        } catch (err) {
+            console.warn('[model-catalog] falling back to default presets:', err);
+        }
+        renderModelPresets(presets);
+    }
+
+    if (openModelManagerBtn) {
+        openModelManagerBtn.addEventListener('click', () => toggleModelManager());
+    }
+    if (closeModelManagerBtn) {
+        closeModelManagerBtn.addEventListener('click', () => toggleModelManager(false));
+    }
+    if (visionGetModelsBtn) {
+        visionGetModelsBtn.addEventListener('click', () => {
+            toggleModelManager(true);
+            if (modelManagerPanel) {
+                modelManagerPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        });
+    }
+
+    function triggerCustomModelPull() {
+        if (!customModelInput) return;
+        const tag = customModelInput.value.trim();
+        if (!tag) {
+            customModelInput.focus();
+            return;
+        }
+        pullModel(tag, customModelPullBtn, {
+            fromManager: true,
+            defaultLabel: 'Pull Model',
+            clearInputOnDone: true,
+        });
+    }
+
+    if (customModelPullBtn) {
+        customModelPullBtn.addEventListener('click', triggerCustomModelPull);
+    }
+    if (customModelInput) {
+        customModelInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                triggerCustomModelPull();
+            }
+        });
+    }
+
+    async function pullModel(modelName, btn, opts) {
+        const targetModel = String(modelName || '').trim();
+        if (!targetModel) return;
+        const options = opts || {};
+        const normKey = normalizeModelTag(targetModel);
+
+        if (activeModelPulls.has(normKey)) {
+            const prev = activeModelPulls.get(normKey);
+            if (prev && prev.intervalId) clearInterval(prev.intervalId);
+            activeModelPulls.delete(normKey);
+        }
+
         if (btn) {
             btn.disabled = true;
             btn.textContent = 'Pulling...';
         }
+        if (modelPullProgress && (isModelManagerOpen() || options.fromManager)) {
+            modelPullProgress.style.display = 'block';
+            if (modelPullBar) modelPullBar.style.width = '0%';
+            if (modelPullText) {
+                modelPullText.textContent = `Starting download for ${targetModel}...`;
+            }
+        }
+
         try {
             const startRes = await fetch('/api/pull-model', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ model: modelName }),
+                body: JSON.stringify({ model: targetModel }),
             });
             if (!startRes.ok) {
-                throw new Error(`HTTP ${startRes.status}`);
-            }
-            const pullInterval = setInterval(async () => {
+                let errDetail = `HTTP ${startRes.status}`;
                 try {
-                    const res = await fetch(`/api/pull-status/${encodeURIComponent(modelName)}`);
+                    const errData = await startRes.json();
+                    if (errData && errData.detail) errDetail = String(errData.detail);
+                } catch (_ignore) {
+                    // Keep HTTP status fallback
+                }
+                throw new Error(errDetail);
+            }
+
+            const pullState = { intervalId: null, percent: 0 };
+            activeModelPulls.set(normKey, pullState);
+
+            pullState.intervalId = setInterval(async () => {
+                try {
+                    const res = await fetch(
+                        `/api/pull-status/${encodeURIComponent(targetModel)}`
+                    );
                     const data = await res.json();
+                    const pct = Math.max(
+                        0,
+                        Math.min(100, Math.round(Number(data.percent) || 0))
+                    );
+                    pullState.percent = pct;
+
                     if (data.status === 'done') {
-                        clearInterval(pullInterval);
-                        if (btn) btn.textContent = 'Done';
+                        clearInterval(pullState.intervalId);
+                        activeModelPulls.delete(normKey);
+
+                        if (modelPullBar) modelPullBar.style.width = '100%';
+                        if (modelPullText) {
+                            modelPullText.textContent = `${targetModel} \u2014 Ready`;
+                        }
+                        if (options.clearInputOnDone && customModelInput) {
+                            customModelInput.value = '';
+                        }
+                        if (btn) {
+                            if (options.clearInputOnDone) {
+                                btn.disabled = false;
+                                btn.textContent = options.defaultLabel || 'Pull Model';
+                            } else {
+                                btn.textContent = 'Ready';
+                            }
+                        }
+
                         await loadModels();
-                        const sr = await fetch('/api/ollama-status');
-                        const sd = await sr.json();
-                        updateStatusBanner(sd.status, sd.detail, sd.missing);
+                        selectDownloadedModel(targetModel, options.role);
+                        if (isModelManagerOpen()) {
+                            await loadModelCatalog();
+                        }
+                        await checkOllamaStatusOnce();
+                        await setupCheck('silent');
                     } else if (data.status === 'failed') {
-                        clearInterval(pullInterval);
+                        clearInterval(pullState.intervalId);
+                        activeModelPulls.delete(normKey);
                         if (btn) {
                             btn.disabled = false;
-                            btn.textContent = `Retry ${modelName}`;
+                            btn.textContent = options.defaultLabel || `Retry ${targetModel}`;
                         }
-                        updateStatusBanner('warning', data.detail || `Failed to pull ${modelName}`);
+                        const failMsg = data.detail || `Failed to pull ${targetModel}`;
+                        if (modelPullText && (isModelManagerOpen() || options.fromManager)) {
+                            modelPullText.textContent = failMsg;
+                        }
+                        updateStatusBanner('warning', failMsg);
+                    } else {
+                        if (btn) {
+                            btn.textContent = pct > 0 ? `Pulling ${pct}%...` : 'Pulling...';
+                        }
+                        if (
+                            modelPullProgress &&
+                            (isModelManagerOpen() || options.fromManager)
+                        ) {
+                            modelPullProgress.style.display = 'block';
+                            if (modelPullBar) modelPullBar.style.width = `${pct}%`;
+                            if (modelPullText) {
+                                modelPullText.textContent =
+                                    data.detail ||
+                                    (pct > 0
+                                        ? `Downloading ${targetModel} (${pct}%)`
+                                        : `Downloading ${targetModel}...`);
+                            }
+                        }
                     }
                 } catch (err) {
                     console.warn('[pull-status] poll error:', err);
                 }
-            }, 2000);
+            }, 800);
         } catch (err) {
             console.error('[pullModel] failed:', err);
+            activeModelPulls.delete(normKey);
             if (btn) {
                 btn.disabled = false;
-                btn.textContent = `Retry ${modelName}`;
+                btn.textContent = options.defaultLabel || `Retry ${targetModel}`;
+            }
+            if (modelPullText && (isModelManagerOpen() || options.fromManager)) {
+                modelPullText.textContent =
+                    err && err.message ? err.message : `Failed to pull ${targetModel}`;
             }
         }
     }
@@ -926,6 +1367,11 @@
             populateModelSelect(translateModelSel, transModels, 'No translation models');
             populateModelSelect(visionModelSel, visionModels, 'No vision models');
 
+            if (visionGetModelsBtn) {
+                visionGetModelsBtn.style.display =
+                    visionModels.length === 0 ? 'inline-flex' : 'none';
+            }
+
             const si = await startupInfoPromise;
             const rec = (si && si.recommended_model) ? String(si.recommended_model) : '';
             if (rec && transModels.some((m) => m && m.name === rec)) {
@@ -941,6 +1387,10 @@
 
             if (si && si.large_model_warning && !startupWarningDismissed) {
                 startupWarningBanner.style.display = 'flex';
+            }
+
+            if (isModelManagerOpen()) {
+                loadModelCatalog();
             }
 
             updateStartBtn();
@@ -1778,33 +2228,163 @@
     const setupInstallAllBtn = document.getElementById('setup-install-all-btn');
     const setupRecheckBtn = document.getElementById('setup-recheck-btn');
     const setupSkipBtn = document.getElementById('setup-skip-btn');
+    const setupOpenModelsBtn = document.getElementById('setup-open-models-btn');
+    const setupWizardTitle = document.getElementById('setup-wizard-title');
+    const setupWizardSubtitle = document.getElementById('setup-wizard-subtitle');
     let _setupInterval = null;
 
-    async function setupCheck() {
+    const SETUP_TITLE_FIRST_RUN = 'First-Run Setup';
+    const SETUP_TITLE_MANUAL = 'System Setup';
+    const SETUP_SUBTITLE_FIRST_RUN =
+        'Loctran executes locally on this machine. Install missing engines in one click.';
+    const SETUP_SUBTITLE_MANUAL =
+        'Inspect local engines, repair missing dependencies, or download models.';
+    const SETUP_QUERY_ERROR =
+        'Could not query local server (/api/system-check). Restart loctran in your terminal and click Re-check.';
+    let setupQueryErrorShown = false;
+
+    function _setupManualParagraph() {
+        return setupManual ? setupManual.querySelector('p') : null;
+    }
+
+    function _setWizardCopy(manual) {
+        if (setupWizardTitle) {
+            setupWizardTitle.textContent = manual ? SETUP_TITLE_MANUAL : SETUP_TITLE_FIRST_RUN;
+        }
+        if (setupWizardSubtitle) {
+            setupWizardSubtitle.textContent = manual
+                ? SETUP_SUBTITLE_MANUAL
+                : SETUP_SUBTITLE_FIRST_RUN;
+        }
+    }
+
+    function _markSetupItemsChecking(label) {
+        ['tesseract', 'tesseract-langs', 'ollama', 'models'].forEach((comp) => {
+            _setItem(comp, null, label, true);
+        });
+    }
+
+    function _clearSetupQueryError() {
+        if (!setupQueryErrorShown) return;
+        setupQueryErrorShown = false;
+        const p = _setupManualParagraph();
+        if (p) p.textContent = 'Manual terminal step required. Run:';
+        if (setupManual) setupManual.style.display = 'none';
+        if (setupManualCmd) setupManualCmd.textContent = '';
+    }
+
+    function _showSetupQueryError() {
+        setupQueryErrorShown = true;
+        _markSetupItemsChecking('Unverified');
+        if (setupInstallAllBtn) setupInstallAllBtn.style.display = 'none';
+        if (setupProgressArea) setupProgressArea.style.display = 'none';
+        const p = _setupManualParagraph();
+        if (p) p.textContent = SETUP_QUERY_ERROR;
+        if (setupManualCmd) setupManualCmd.textContent = 'loctran';
+        if (setupManual) setupManual.style.display = 'block';
+    }
+
+    // mode: true = user opened (always show instantly), false = auto-open only when
+    // dependencies are missing, 'silent' = refresh state without changing visibility.
+    async function setupCheck(mode = false) {
+        const forceOpen = mode === true;
+        const silent = mode === 'silent';
+
+        if (forceOpen && setupWizard) {
+            // Open synchronously (0 ms) before any network round-trip.
+            _setWizardCopy(true);
+            if (setupSkipBtn) setupSkipBtn.textContent = 'Close';
+            _markSetupItemsChecking('Checking...');
+            setupWizard.style.display = 'flex';
+        }
+
         try {
             const res = await fetch('/api/system-check');
-            const data = await res.json();
-            if (data.all_ok) {
-                engineHealthy = true;
-                setupWizard.style.display = 'none';
-                setEngineLed('ready');
-                return;
+            if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
             }
+            const data = await res.json();
+            const tess = data.tesseract || {};
+            const oll = data.ollama || {};
+            const allOk = Boolean(data.all_ok);
+
+            systemState.checked = true;
+            systemState.all_ok = allOk;
+            systemState.tesseract_installed = Boolean(tess.installed);
+            if (Array.isArray(tess.langs)) {
+                systemState.tesseract_langs = tess.langs;
+            }
+            systemState.ollama_running = Boolean(oll.running);
+
+            if (toolbarSetupDot) {
+                toolbarSetupDot.setAttribute('data-setup-dot', allOk ? 'ok' : 'warn');
+            }
+            _clearSetupQueryError();
+            updateTesseractBanner();
+            _renderSetupStatus(data);
+
+            const wizardOpen = setupWizard && setupWizard.style.display === 'flex';
+
+            if (allOk) {
+                engineHealthy = true;
+                setEngineLed('ready');
+                if (setupInstallAllBtn) setupInstallAllBtn.style.display = 'none';
+                if (setupSkipBtn) setupSkipBtn.textContent = 'Close';
+                if (!silent && !forceOpen && !wizardOpen) {
+                    setupWizard.style.display = 'none';
+                }
+                return data;
+            }
+
             engineHealthy = false;
             setEngineLed('idle');
-            _renderSetupStatus(data);
-            setupWizard.style.display = 'flex';
+            if (setupInstallAllBtn) setupInstallAllBtn.style.display = '';
+            if (!silent && !forceOpen && !wizardOpen) {
+                _setWizardCopy(false);
+                if (setupSkipBtn) setupSkipBtn.textContent = 'Skip for now';
+                setupWizard.style.display = 'flex';
+            }
+            return data;
         } catch (err) {
             engineHealthy = false;
             setEngineLed('idle');
+            if (toolbarSetupDot) {
+                toolbarSetupDot.setAttribute('data-setup-dot', 'warn');
+            }
             console.warn('[setup] check failed:', err);
+            if (forceOpen || (setupWizard && setupWizard.style.display === 'flex')) {
+                setupWizard.style.display = 'flex';
+                _showSetupQueryError();
+            }
+            return null;
         }
     }
 
     function _renderSetupStatus(data) {
         const tess = data.tesseract || {};
         const oll = data.ollama || {};
-        _setItem('tesseract', Boolean(tess.installed), tess.detail);
+        const tessInstalled = Boolean(tess.installed);
+        _setItem('tesseract', tessInstalled, tess.detail);
+
+        const langs = Array.isArray(tess.langs) ? tess.langs : [];
+        if (!tessInstalled) {
+            _setItem('tesseract-langs', false, 'Install Tesseract OCR first', true);
+        } else if (langs.length > 2) {
+            _setItem(
+                'tesseract-langs',
+                true,
+                `${langs.length} language packs installed`
+            );
+        } else if (langs.length > 0) {
+            _setItem(
+                'tesseract-langs',
+                false,
+                `Only ${langs.join(', ')} installed \u2014 install extra packs for non-English OCR`
+            );
+        } else {
+            _setItem('tesseract-langs', true, 'Standard OCR language packs');
+        }
+
         _setItem('ollama', Boolean(oll.running), oll.detail);
 
         const modelsObj = data.models || {};
@@ -1816,20 +2396,26 @@
         _setItem('models', allPulled, modelDetail || 'Ollama not running');
     }
 
-    function _setItem(comp, ok, detail) {
+    // ok: true = ready, false = missing, null = pending / unverified (neutral ring)
+    function _setItem(comp, ok, detail, forceHideBtn = false) {
         const icon = document.querySelector(`.setup-icon[data-comp="${comp}"]`);
         const det = document.getElementById(`sd-${comp}`);
         const btn = document.querySelector(`.setup-action-btn[data-comp="${comp}"]`);
         if (icon) {
             clearChildren(icon);
-            icon.appendChild(createSvgIcon(ok ? 'check' : 'cross'));
-            icon.setAttribute('data-state', ok ? 'ok' : 'missing');
+            if (ok === null) {
+                icon.appendChild(createSvgIcon('pending'));
+                icon.setAttribute('data-state', 'unknown');
+            } else {
+                icon.appendChild(createSvgIcon(ok ? 'check' : 'cross'));
+                icon.setAttribute('data-state', ok ? 'ok' : 'missing');
+            }
         }
         if (det) {
             det.textContent = detail || '';
         }
         if (btn) {
-            btn.style.display = ok ? 'none' : '';
+            btn.style.display = ok || forceHideBtn ? 'none' : '';
             btn.disabled = false;
             btn.textContent = comp === 'models' ? 'Pull' : 'Install';
         }
@@ -1891,15 +2477,20 @@
                         setupManualCmd.textContent = manualCmd;
                     }
 
-                    await setupCheck();
+                    const recheckData = await setupCheck('silent');
                     if (setupInstallAllBtn) {
                         setupInstallAllBtn.disabled = false;
                         setupInstallAllBtn.textContent = 'Install All';
                     }
+                    if (currentMode === 'translator') {
+                        loadModels();
+                        checkOllamaStatusOnce();
+                        if (isModelManagerOpen()) {
+                            loadModelCatalog();
+                        }
+                    }
 
-                    const recheck = await fetch('/api/system-check');
-                    const recheckData = await recheck.json();
-                    if (recheckData.all_ok) {
+                    if (!manualCmd && recheckData && recheckData.all_ok) {
                         setupProgressText.textContent = 'All set!';
                         setTimeout(() => {
                             setupWizard.style.display = 'none';
@@ -1918,6 +2509,14 @@
         btn.addEventListener('click', () => setupInstall(comp, btn));
     });
 
+    if (toolbarSetupBtn) {
+        toolbarSetupBtn.addEventListener('click', () => {
+            if (setupProgressArea) setupProgressArea.style.display = 'none';
+            if (setupManual) setupManual.style.display = 'none';
+            setupCheck(true);
+        });
+    }
+
     if (setupInstallAllBtn) {
         setupInstallAllBtn.addEventListener('click', () => setupInstall('all', setupInstallAllBtn));
     }
@@ -1925,7 +2524,7 @@
     if (setupRecheckBtn) {
         setupRecheckBtn.addEventListener('click', async () => {
             setupManual.style.display = 'none';
-            await setupCheck();
+            await setupCheck(true);
         });
     }
 
@@ -1935,5 +2534,41 @@
         });
     }
 
-    setupCheck();
+    // One-click shortcut: Setup (from any page) -> Translator with the model downloader open
+    if (setupOpenModelsBtn) {
+        setupOpenModelsBtn.addEventListener('click', () => {
+            setupWizard.style.display = 'none';
+            if (currentMode !== 'translator') {
+                navigateTo('translator');
+            }
+            toggleModelManager(true);
+            if (modelManagerPanel) {
+                modelManagerPanel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            const focusTarget = customModelInput || closeModelManagerBtn;
+            if (focusTarget) {
+                focusTarget.focus({ preventScroll: true });
+            }
+        });
+    }
+
+    if (setupWizard) {
+        setupWizard.addEventListener('click', (e) => {
+            if (e.target === setupWizard) {
+                setupWizard.style.display = 'none';
+            }
+        });
+    }
+
+    document.addEventListener('keydown', (e) => {
+        if (
+            e.key === 'Escape' &&
+            setupWizard &&
+            setupWizard.style.display === 'flex'
+        ) {
+            setupWizard.style.display = 'none';
+        }
+    });
+
+    setupCheck(false);
 })();

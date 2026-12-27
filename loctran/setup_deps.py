@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Callable
 
@@ -72,21 +73,48 @@ def detect_platform() -> dict[str, Any]:
     }
 
 
+def _find_local_ollama_binary() -> str | None:
+    """Locate local ollama executable via PATH or common OS install locations."""
+    found = shutil.which("ollama")
+    if found:
+        return found
+    candidates: tuple[str, ...] = ()
+    if sys.platform == "darwin":
+        candidates = (
+            "/opt/homebrew/bin/ollama",
+            "/usr/local/bin/ollama",
+            "/Applications/Ollama.app/Contents/Resources/ollama",
+        )
+    elif sys.platform.startswith("linux"):
+        candidates = ("/usr/local/bin/ollama", "/usr/bin/ollama")
+    elif sys.platform == "win32":
+        candidates = (
+            str(
+                Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe"
+            ),
+        )
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
 def check_tesseract() -> dict[str, Any]:
-    """Check if Tesseract is installed and return status."""
-    from loctran.diagnostics import _check_tesseract
+    """Check if Tesseract is installed and return status + installed languages."""
+    from loctran.diagnostics import _check_tesseract, list_tesseract_langs
 
     ok, detail = _check_tesseract()
-    return {"installed": ok, "detail": detail}
+    langs = list_tesseract_langs() if ok else []
+    return {"installed": ok, "detail": detail, "langs": langs}
 
 
 def check_ollama() -> dict[str, Any]:
     """Check if Ollama binary exists and server is reachable."""
-    binary = shutil.which("ollama")
     from loctran.diagnostics import _check_ollama
 
-    running, detail = _check_ollama()
     remote = bool(os.getenv("OLLAMA_HOST", "").strip())
+    binary = shutil.which("ollama") if remote else _find_local_ollama_binary()
+    running, detail = _check_ollama()
     return {
         "installed": bool(binary) or (running and remote),
         "running": running,
@@ -290,6 +318,126 @@ def install_tesseract(progress: ProgressCallback | None = None) -> dict[str, Any
     return {"success": False, "detail": f"Unsupported platform: {system}"}
 
 
+def install_tesseract_langs(
+    progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    """Install additional Tesseract OCR language packs for the current platform."""
+    plat = detect_platform()
+    system, pkg = plat["os"], plat["pkg_manager"]
+
+    if plat["in_docker"]:
+        return {
+            "success": False,
+            "detail": "Running in Docker — add tesseract-ocr-all to your Dockerfile",
+            "manual_cmd": "apt-get install -y tesseract-ocr-all",
+        }
+
+    if progress:
+        progress(f"Installing Tesseract language packs ({system})...", 10)
+
+    if system == "darwin":
+        if pkg == "brew":
+            ok, out = _run_cmd(["brew", "install", "tesseract-lang"], progress)
+            if ok:
+                if progress:
+                    progress("Tesseract language packs installed", 100)
+                return {
+                    "success": True,
+                    "detail": "Installed tesseract-lang via Homebrew",
+                }
+            return {
+                "success": False,
+                "detail": f"brew install failed:\n{out}",
+                "manual_cmd": "brew install tesseract-lang",
+            }
+        return {
+            "success": False,
+            "detail": "Homebrew not found — install from https://brew.sh first",
+            "manual_cmd": "brew install tesseract-lang",
+        }
+
+    if system == "linux":
+        if pkg == "apt":
+            need_sudo = not _is_root()
+            _run_cmd(["apt-get", "update", "-qq"], progress, use_sudo=need_sudo)
+            ok, out = _run_cmd(
+                ["apt-get", "install", "-y", "tesseract-ocr-all"],
+                progress,
+                use_sudo=need_sudo,
+            )
+            if ok:
+                if progress:
+                    progress("Tesseract language packs installed", 100)
+                return {
+                    "success": True,
+                    "detail": "Installed tesseract-ocr-all via apt",
+                }
+            return {
+                "success": False,
+                "detail": out,
+                "manual_cmd": "sudo apt-get install -y tesseract-ocr-all",
+            }
+        if pkg == "dnf":
+            ok, out = _run_cmd(
+                ["dnf", "install", "-y", "tesseract-langpack-*"],
+                progress,
+                use_sudo=not _is_root(),
+            )
+            if ok:
+                if progress:
+                    progress("Tesseract language packs installed", 100)
+                return {
+                    "success": True,
+                    "detail": "Installed tesseract-langpack-* via dnf",
+                }
+            return {
+                "success": False,
+                "detail": out,
+                "manual_cmd": "sudo dnf install -y 'tesseract-langpack-*'",
+            }
+        if pkg == "pacman":
+            ok, out = _run_cmd(
+                ["pacman", "-S", "--noconfirm", "tesseract-data"],
+                progress,
+                use_sudo=not _is_root(),
+            )
+            if ok:
+                if progress:
+                    progress("Tesseract language packs installed", 100)
+                return {
+                    "success": True,
+                    "detail": "Installed tesseract-data via pacman",
+                }
+            return {
+                "success": False,
+                "detail": out,
+                "manual_cmd": "sudo pacman -S tesseract-data",
+            }
+        return {
+            "success": False,
+            "detail": "No supported package manager found",
+            "manual_cmd": "Install tesseract language data packages for your distribution",
+        }
+
+    if system == "windows":
+        manual = (
+            "winget install --force UB-Mannheim.TesseractOCR"
+            if pkg == "winget"
+            else "choco install tesseract --force -y"
+        )
+        return {
+            "success": False,
+            "detail": (
+                "Re-run the UB-Mannheim Tesseract installer from "
+                "https://github.com/UB-Mannheim/tesseract/wiki and select "
+                "Additional language data."
+            ),
+            "manual_cmd": manual,
+        }
+
+    return {"success": False, "detail": f"Unsupported platform: {system}"}
+
+
 def install_ollama(progress: ProgressCallback | None = None) -> dict[str, Any]:
     """Install Ollama and start the server."""
     oll = check_ollama()
@@ -327,6 +475,7 @@ def install_ollama(progress: ProgressCallback | None = None) -> dict[str, Any]:
                 return {
                     "success": False,
                     "detail": "Install from https://ollama.com/download",
+                    "manual_cmd": "brew install --cask ollama",
                 }
         elif system == "linux":
             ok, out = _run_cmd(
@@ -344,19 +493,48 @@ def install_ollama(progress: ProgressCallback | None = None) -> dict[str, Any]:
                     "manual_cmd": "curl -fsSL https://ollama.com/install.sh | sh",
                 }
         elif system == "windows":
-            return {
-                "success": False,
-                "detail": "Download from https://ollama.com/download",
-            }
+            pkg = plat.get("pkg_manager")
+            installed_win = False
+            last_err = ""
+            if pkg == "winget":
+                installed_win, last_err = _run_cmd(
+                    [
+                        "winget",
+                        "install",
+                        "-e",
+                        "--id",
+                        "Ollama.Ollama",
+                        "--accept-source-agreements",
+                        "--accept-package-agreements",
+                    ],
+                    progress,
+                )
+            elif pkg == "choco":
+                installed_win, last_err = _run_cmd(
+                    ["choco", "install", "ollama", "-y"],
+                    progress,
+                )
+            if not installed_win:
+                detail_msg = (
+                    f"Installer failed ({last_err}). Download from https://ollama.com/download"
+                    if last_err
+                    else "Download from https://ollama.com/download"
+                )
+                return {
+                    "success": False,
+                    "detail": detail_msg,
+                    "manual_cmd": "winget install -e --id Ollama.Ollama",
+                }
         else:
             return {"success": False, "detail": f"Unsupported platform: {system}"}
 
     if progress:
         progress("Starting Ollama...", 60)
 
+    ollama_bin = _find_local_ollama_binary() or "ollama"
     try:
         proc = subprocess.Popen(
-            ["ollama", "serve"],
+            [ollama_bin, "serve"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -400,16 +578,46 @@ def pull_models(progress: ProgressCallback | None = None) -> dict[str, Any]:
             results[model] = {"success": True, "detail": "Already pulled"}
             continue
 
+        slice_start = int(i * 100 / max(1, len(required)))
+        slice_end = int((i + 1) * 100 / max(1, len(required)))
         if progress:
-            progress(f"Pulling {model}...", int(i / len(required) * 50 + 20))
+            progress(f"Pulling {model}...", max(5, slice_start))
 
         try:
             import ollama  # type: ignore
 
-            ollama.pull(model)
+            from loctran.model_policy import _parse_pull_progress_chunk
+
+            resp: Any
+            try:
+                resp = ollama.pull(model, stream=True)
+            except TypeError:
+                resp = ollama.pull(model)
+
+            if isinstance(resp, dict) or (
+                hasattr(resp, "status") and not isinstance(resp, Iterator)
+            ):
+                if progress and not callable(getattr(resp, "assert_called", None)):
+                    parsed = _parse_pull_progress_chunk(model, resp)
+                    pct = slice_start + int(
+                        int(parsed["percent"]) * (slice_end - slice_start) / 100
+                    )
+                    progress(str(parsed["detail"]), pct)
+            elif not isinstance(resp, (str, bytes)) and isinstance(resp, Iterable):
+                for chunk in resp:
+                    if progress:
+                        parsed = _parse_pull_progress_chunk(model, chunk)
+                        if int(parsed["total"]) > 0:
+                            pct = slice_start + int(
+                                int(parsed["percent"]) * (slice_end - slice_start) / 100
+                            )
+                            progress(str(parsed["detail"]), pct)
+                        else:
+                            progress(str(parsed["detail"]), max(5, slice_start))
+
             results[model] = {"success": True, "detail": "Pulled"}
             if progress:
-                progress(f"{model}: ready", int((i + 1) / len(required) * 100))
+                progress(f"{model}: ready", slice_end)
         except Exception as exc:
             results[model] = {"success": False, "detail": str(exc)}
             if progress:

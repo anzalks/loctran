@@ -818,3 +818,295 @@ class TestInstallAll:
         ):
             install_all(progress=lambda m, p: msgs.append(m))
             assert len(msgs) >= 1
+
+
+class TestSetupDepsV018Upgrades:
+    def test_check_tesseract_langs_and_post_install_binary_discovery(self, monkeypatch):
+        from loctran import diagnostics as diag
+        from loctran import setup_deps as sd
+
+        # 1. check_tesseract includes langs list when installed, empty when missing
+        with (
+            patch("loctran.diagnostics._check_tesseract", return_value=(True, "5.5.0")),
+            patch(
+                "loctran.diagnostics.list_tesseract_langs",
+                return_value=["eng", "fra", "hin"],
+            ),
+        ):
+            res_ok = sd.check_tesseract()
+        assert res_ok == {
+            "installed": True,
+            "detail": "5.5.0",
+            "langs": ["eng", "fra", "hin"],
+        }
+
+        with patch(
+            "loctran.diagnostics._check_tesseract", return_value=(False, "missing")
+        ):
+            res_miss = sd.check_tesseract()
+        assert res_miss["installed"] is False
+        assert res_miss["langs"] == []
+
+        # 2. _find_tesseract_binary & list_tesseract_langs fallback paths when PATH not refreshed
+        monkeypatch.setattr(diag.shutil, "which", lambda _n: None)
+        monkeypatch.setattr(diag.sys, "platform", "darwin")
+        monkeypatch.setattr(
+            diag.os.path,
+            "exists",
+            lambda p: str(p) == "/opt/homebrew/bin/tesseract",
+        )
+        assert diag._find_tesseract_binary() == "/opt/homebrew/bin/tesseract"
+        with patch(
+            "loctran.diagnostics.subprocess.check_output",
+            return_value='List of available languages in "/opt/homebrew/share/tessdata/" (3):\neng\nfra\nosd\n',
+        ):
+            assert diag.list_tesseract_langs() == ["eng", "fra", "osd"]
+
+        monkeypatch.setattr(diag.sys, "platform", "win32")
+        monkeypatch.setattr(
+            diag.os.path,
+            "exists",
+            lambda p: "Program Files\\Tesseract-OCR\\tesseract.exe" in str(p),
+        )
+        assert (
+            diag._find_tesseract_binary()
+            == r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+        )
+
+        # 3. _find_ollama_binary & _find_local_ollama_binary across darwin / linux / win32
+        monkeypatch.setattr(sd.shutil, "which", lambda _n: None)
+        for plat_val, expected_sub in (
+            ("darwin", "/Applications/Ollama.app/Contents/Resources/ollama"),
+            ("linux", "/usr/local/bin/ollama"),
+            ("win32", "Ollama"),
+        ):
+            monkeypatch.setattr(diag.sys, "platform", plat_val)
+            monkeypatch.setattr(sd.sys, "platform", plat_val)
+            monkeypatch.setattr(
+                diag.os.path, "exists", lambda p, sub=expected_sub: sub in str(p)
+            )
+            monkeypatch.setattr(
+                sd.os.path, "exists", lambda p, sub=expected_sub: sub in str(p)
+            )
+            assert diag._find_ollama_binary() is not None
+            assert sd._find_local_ollama_binary() is not None
+
+    def test_windows_winget_and_choco_install_ollama_and_manual_cmd_fallbacks(self):
+        from loctran.setup_deps import install_ollama
+
+        # 1. Windows winget install_ollama success
+        for win_pm, expected_bin in (("winget", "winget"), ("choco", "choco")):
+            calls = [0]
+            seen_cmds: list[list[str]] = []
+
+            def _fake_check():
+                calls[0] += 1
+                return {
+                    "installed": calls[0] > 1,
+                    "running": calls[0] > 1,
+                    "detail": "ok",
+                }
+
+            def _fake_run(cmd, *_a, **_kw):
+                seen_cmds.append(list(cmd))
+                return (True, "installed")
+
+            with (
+                patch("loctran.setup_deps.check_ollama", side_effect=_fake_check),
+                patch(
+                    "loctran.setup_deps.detect_platform",
+                    return_value={
+                        "os": "windows",
+                        "pkg_manager": win_pm,
+                        "in_docker": False,
+                    },
+                ),
+                patch("loctran.setup_deps._run_cmd", side_effect=_fake_run),
+                patch("loctran.setup_deps.subprocess.Popen"),
+                patch("loctran.setup_deps.time.sleep"),
+            ):
+                res = install_ollama()
+            assert res["success"] is True
+            assert seen_cmds and seen_cmds[0][0] == expected_bin
+
+        # 2. Windows winget failure & macOS brew failure emit copyable manual_cmd
+        with (
+            patch(
+                "loctran.setup_deps.check_ollama",
+                return_value={"installed": False, "running": False, "detail": "no"},
+            ),
+            patch(
+                "loctran.setup_deps.detect_platform",
+                return_value={
+                    "os": "windows",
+                    "pkg_manager": "winget",
+                    "in_docker": False,
+                },
+            ),
+            patch("loctran.setup_deps._run_cmd", return_value=(False, "exit 1")),
+        ):
+            res_wfail = install_ollama()
+        assert res_wfail["success"] is False
+        assert res_wfail["manual_cmd"] == "winget install -e --id Ollama.Ollama"
+
+        with (
+            patch(
+                "loctran.setup_deps.check_ollama",
+                return_value={"installed": False, "running": False, "detail": "no"},
+            ),
+            patch(
+                "loctran.setup_deps.detect_platform",
+                return_value={
+                    "os": "darwin",
+                    "pkg_manager": "brew",
+                    "in_docker": False,
+                },
+            ),
+            patch("loctran.setup_deps._run_cmd", return_value=(False, "cask err")),
+        ):
+            res_mfail = install_ollama()
+        assert res_mfail["success"] is False
+        assert res_mfail["manual_cmd"] == "brew install --cask ollama"
+
+    def test_install_tesseract_langs_across_platforms(self):
+        from loctran.setup_deps import install_tesseract_langs
+
+        # Docker
+        with patch(
+            "loctran.setup_deps.detect_platform",
+            return_value={"os": "linux", "pkg_manager": "apt", "in_docker": True},
+        ):
+            r_doc = install_tesseract_langs()
+        assert r_doc["success"] is False
+        assert "manual_cmd" in r_doc
+
+        # macOS brew success / failure / no brew
+        for pkg_mgr, cmd_ok, expect_ok in (
+            ("brew", True, True),
+            ("brew", False, False),
+            (None, False, False),
+        ):
+            with (
+                patch(
+                    "loctran.setup_deps.detect_platform",
+                    return_value={
+                        "os": "darwin",
+                        "pkg_manager": pkg_mgr,
+                        "in_docker": False,
+                    },
+                ),
+                patch("loctran.setup_deps._run_cmd", return_value=(cmd_ok, "out")),
+            ):
+                r_mac = install_tesseract_langs(progress=lambda _m, _p: None)
+            assert r_mac["success"] is expect_ok
+            if not expect_ok:
+                assert r_mac["manual_cmd"] == "brew install tesseract-lang"
+
+        # Linux apt / dnf / pacman success + failure + no pkg manager
+        for l_pm in ("apt", "dnf", "pacman"):
+            with (
+                patch(
+                    "loctran.setup_deps.detect_platform",
+                    return_value={
+                        "os": "linux",
+                        "pkg_manager": l_pm,
+                        "in_docker": False,
+                    },
+                ),
+                patch("loctran.setup_deps._run_cmd", return_value=(True, "ok")),
+                patch("loctran.setup_deps._is_root", return_value=True),
+            ):
+                assert (
+                    install_tesseract_langs(progress=lambda _m, _p: None)["success"]
+                    is True
+                )
+
+            with (
+                patch(
+                    "loctran.setup_deps.detect_platform",
+                    return_value={
+                        "os": "linux",
+                        "pkg_manager": l_pm,
+                        "in_docker": False,
+                    },
+                ),
+                patch("loctran.setup_deps._run_cmd", return_value=(False, "denied")),
+                patch("loctran.setup_deps._is_root", return_value=False),
+            ):
+                r_lf = install_tesseract_langs()
+                assert r_lf["success"] is False
+                assert "manual_cmd" in r_lf
+
+        with patch(
+            "loctran.setup_deps.detect_platform",
+            return_value={"os": "linux", "pkg_manager": None, "in_docker": False},
+        ):
+            assert install_tesseract_langs()["success"] is False
+
+        # Windows winget & choco guidance + unsupported OS
+        for w_pm, expected_token in (("winget", "winget"), ("choco", "choco")):
+            with patch(
+                "loctran.setup_deps.detect_platform",
+                return_value={
+                    "os": "windows",
+                    "pkg_manager": w_pm,
+                    "in_docker": False,
+                },
+            ):
+                r_win = install_tesseract_langs()
+                assert r_win["success"] is False
+                assert expected_token in r_win["manual_cmd"]
+
+        with patch(
+            "loctran.setup_deps.detect_platform",
+            return_value={"os": "haiku", "pkg_manager": None, "in_docker": False},
+        ):
+            assert install_tesseract_langs()["success"] is False
+
+    def test_pull_models_streaming_progress_updates(self):
+        from types import SimpleNamespace
+
+        from loctran.setup_deps import pull_models
+
+        events: list[tuple[str, int]] = []
+
+        class _StreamingOllama:
+            @staticmethod
+            def pull(name: str, stream: bool = False):
+                assert stream is True
+                return iter(
+                    [
+                        {"status": "pulling manifest"},
+                        {
+                            "status": "downloading",
+                            "completed": 512 * 1024**2,
+                            "total": 1024**3,
+                        },
+                        SimpleNamespace(
+                            status="downloading",
+                            completed=1024**3,
+                            total=1024**3,
+                        ),
+                    ]
+                )
+
+        fake_settings = SimpleNamespace(
+            translation_model="translategemma:4b",
+            ocr_model="glm-ocr",
+        )
+        with (
+            patch("loctran.config.load_settings", return_value=fake_settings),
+            patch(
+                "loctran.setup_deps.check_model",
+                return_value={"pulled": False, "detail": "missing"},
+            ),
+            patch.dict("sys.modules", {"ollama": _StreamingOllama}),
+        ):
+            res = pull_models(progress=lambda msg, pct: events.append((msg, pct)))
+
+        assert res["success"] is True
+        assert any("512.0 MB / 1.0 GB (50%)" in m for m, _ in events)
+        pcts = [p for _, p in events if p >= 0]
+        assert 25 in pcts  # 50% of first model's 0..50 slice
+        assert 75 in pcts  # 50% of second model's 50..100 slice
+        assert pcts[-1] == 100

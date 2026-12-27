@@ -101,7 +101,7 @@ Input files (1 to 50 .pdf, .jpg, .jpeg, .png, .txt; separate batch or one-click 
 | Resilient bilingual & dark-page OCR | Recovers broken PDF font encodings automatically, pairs non-Latin scripts with English on bilingual pages, normalizes dark backgrounds, and routes seals or handwriting to Vision OCR |
 | Model-aware local translation | Formats TranslateGemma requests with its native single-turn language prompt and validates batched JSON outputs across general Ollama chat models |
 | Layout-preserving HTML overlay | Matches outer-perimeter background color and contrast, preserves native vector typography on target-language text, expands headings inside page borders, and supports CJK and RTL scripts |
-| `O(1)`-page-RAM byte-budget conversion | Preserves compact vector PDF pages losslessly, normalizes photos to `<= 842 pt` A4/Letter pages, binary-searches quality (`216`..`72` DPI, `Q` up to `95`, adaptive PNG palettes) under a `12 MP` page cap, and exports multi-page or batch `.zip` archives |
+| `O(1)`-page-RAM byte-budget conversion | Preserves compact vector PDF pages losslessly, normalizes photos to `<= 842 pt` A4/Letter pages, binary-searches quality across `540`..`72` DPI on a continuous two-band JPEG ladder (`4:4:4` `Q=68..100`, then `4:2:0` `Q=25..86`) with true-color PNG scaling before adaptive palettes under `16`-`26 MP` page caps, and exports multi-page or batch `.zip` archives |
 
 ```{toctree}
 :maxdepth: 2

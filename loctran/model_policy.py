@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 logger = logging.getLogger("loctran.model_policy")
@@ -148,17 +149,97 @@ def list_local_models() -> list[str]:
     return [m.get("model", "") or m.get("name", "") for m in models if m]
 
 
-def pull_model(model_name: str) -> bool:
+def _fmt_bytes(num_bytes: int) -> str:
+    """Format byte count as human-readable KB / MB / GB string."""
+    n = max(0, int(num_bytes))
+    gb = 1024**3
+    mb = 1024**2
+    kb = 1024
+    if n >= gb:
+        return f"{n / gb:.1f} GB"
+    if n >= mb:
+        return f"{n / mb:.1f} MB"
+    if n >= kb:
+        return f"{n / kb:.1f} KB"
+    return f"{n} B"
+
+
+def _parse_pull_progress_chunk(model_name: str, chunk: Any) -> dict[str, Any]:
+    """Normalize an Ollama pull progress chunk (dict or SDK object)."""
+    if isinstance(chunk, dict):
+        raw_status = chunk.get("status")
+        raw_completed = chunk.get("completed")
+        raw_total = chunk.get("total")
+    else:
+        raw_status = getattr(chunk, "status", None)
+        raw_completed = getattr(chunk, "completed", None)
+        raw_total = getattr(chunk, "total", None)
+
+    status_str = str(raw_status).strip() if isinstance(raw_status, str) else ""
+    completed = (
+        max(0, int(raw_completed))
+        if isinstance(raw_completed, (int, float))
+        and not isinstance(raw_completed, bool)
+        else 0
+    )
+    total = (
+        max(0, int(raw_total))
+        if isinstance(raw_total, (int, float)) and not isinstance(raw_total, bool)
+        else 0
+    )
+    if total > 0:
+        percent = max(0, min(100, int(round(completed * 100 / total))))
+        detail = (
+            f"Downloading {model_name} — "
+            f"{_fmt_bytes(completed)} / {_fmt_bytes(total)} ({percent}%)"
+        )
+    else:
+        percent = 100 if status_str.lower() == "success" else 0
+        detail = (
+            f"{model_name}: {status_str}" if status_str else f"Pulling {model_name}..."
+        )
+    return {
+        "model": model_name,
+        "status": status_str or "pulling",
+        "completed": completed,
+        "total": total,
+        "percent": percent,
+        "detail": detail,
+    }
+
+
+def pull_model(
+    model_name: str,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+) -> bool:
     """Pull a model into the local Ollama model store.
 
     Args:
         model_name: Model tag to pull.
+        progress_callback: Optional callback invoked with streaming progress dicts.
 
     Returns:
         True if pull request succeeded, otherwise False.
     """
     try:
-        _get_ollama().pull(model_name)
+        ollama_mod = _get_ollama()
+        if progress_callback is None:
+            ollama_mod.pull(model_name)
+            return True
+
+        resp: Any
+        try:
+            resp = ollama_mod.pull(model_name, stream=True)
+        except TypeError:
+            resp = ollama_mod.pull(model_name)
+
+        if isinstance(resp, dict) or (
+            hasattr(resp, "status") and not isinstance(resp, Iterator)
+        ):
+            progress_callback(_parse_pull_progress_chunk(model_name, resp))
+        elif not isinstance(resp, (str, bytes)) and isinstance(resp, Iterable):
+            for chunk in resp:
+                progress_callback(_parse_pull_progress_chunk(model_name, chunk))
         return True
     except Exception as exc:
         logger.warning("Failed to pull model '%s': %s", model_name, exc)
@@ -166,19 +247,20 @@ def pull_model(model_name: str) -> bool:
 
 
 def ensure_startup_model(
-    translation_model: str = DEFAULT_MODEL,
+    translation_model: str | None = None,
     ocr_model: str = DEFAULT_OCR_MODEL,
     default_model: str | None = None,
     low_resource_model: str | None = None,
 ) -> dict[str, Any]:
     """Ensure startup model availability.
 
-    Legacy mode: when both default_model and low_resource_model are provided,
-    preserve the previous single-model pull policy.
+    Legacy mode: when both default_model and low_resource_model are provided
+    without an explicit translation_model, preserve single-model pull policy.
 
     Dual-model mode: verify/pull both OCR and translation models.
     """
-    selected_translation = default_model or translation_model
+    explicit_translation = translation_model is not None
+    selected_translation = translation_model or default_model or DEFAULT_MODEL
     ram_gb = estimate_system_ram_gb()
     selected_model = choose_startup_model(
         ram_gb,
@@ -193,7 +275,9 @@ def ensure_startup_model(
             "Consider a <4B model for smoother performance."
         )
 
-    legacy_mode = bool(default_model and low_resource_model)
+    legacy_mode = bool(
+        default_model and low_resource_model and not explicit_translation
+    )
     if legacy_mode:
         local_models = list_local_models()
         pulled = False
@@ -210,7 +294,7 @@ def ensure_startup_model(
             "verified": bool(local_models or pulled),
         }
 
-    required_models = [selected_translation]
+    required_models = [selected_model]
     if ocr_model:
         required_models.append(ocr_model)
     local_models = list_local_models()

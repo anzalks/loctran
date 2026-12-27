@@ -508,7 +508,7 @@ def _launch_chromium(playwright_obj: Any) -> Any:
 def capture_workflow(
     base_url: str, output_dir: Path, pdf_path: Path, save_dir: Path
 ) -> None:
-    """Run the end-to-end translation workflow and capture all 6 screenshots."""
+    """Run the end-to-end translation workflow and capture the 6 core screenshots."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -691,6 +691,170 @@ def capture_workflow(
             browser.close()
 
 
+EXTENDED_SHOTS = (
+    "setup_wizard.png",
+    "model_downloader.png",
+    "multifile_merge.png",
+    "converter_merge.png",
+)
+
+
+def generate_survey_png(output_path: Path) -> None:
+    """Generate a synthetic flat-colour floor-plan diagram PNG (no real data)."""
+    from PIL import Image, ImageDraw
+
+    _title_font, body_font = _load_unicode_fonts()
+    img = Image.new("RGB", (1600, 1200), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((120, 160, 1480, 1080), outline="#3F3552", width=8)
+    draw.line((700, 160, 700, 1080), fill="#3F3552", width=6)
+    draw.line((120, 620, 700, 620), fill="#3F3552", width=6)
+    draw.rectangle((820, 300, 1360, 560), fill="#E4DFEC", outline="#6B5A8E", width=4)
+    draw.text((160, 70), "Plan du rez-de-chaussee", fill="#241E30", font=body_font)
+    draw.text((180, 360), "Accueil", fill="#241E30", font=body_font)
+    draw.text((180, 820), "Archives", fill="#241E30", font=body_font)
+    draw.text((860, 400), "Salle de lecture", fill="#241E30", font=body_font)
+    img.save(str(output_path), "PNG", optimize=True)
+
+
+def _route_json(route: Any, payload: dict[str, Any]) -> None:
+    route.fulfill(
+        status=200,
+        headers={"Content-Type": "application/json"},
+        body=json.dumps(payload).encode("utf-8"),
+    )
+
+
+def capture_extended_views(base_url: str, output_dir: Path, fixtures_dir: Path) -> None:
+    """Capture setup, model-download, and multi-file merge screenshots."""
+    from playwright.sync_api import sync_playwright
+
+    fixtures_dir.mkdir(parents=True, exist_ok=True)
+    guide_1 = fixtures_dir / "paris_guide_01.pdf"
+    guide_2 = fixtures_dir / "paris_guide_02.pdf"
+    survey_1 = fixtures_dir / "site_survey_01.pdf"
+    survey_2 = fixtures_dir / "site_survey_02.png"
+    for pdf in (guide_1, guide_2, survey_1):
+        generate_french_pdf(pdf)
+    generate_survey_png(survey_2)
+
+    with sync_playwright() as p:
+        browser = _launch_chromium(p)
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 840},
+            device_scale_factor=2,
+            color_scheme="light",
+        )
+        page = context.new_page()
+
+        def handle_route(route: Any) -> None:
+            url = route.request.url
+            # Deterministic mid-download state for the model downloader screenshot
+            if "/api/pull-model" in url:
+                _route_json(route, {"status": "pulling"})
+                return
+            if "/api/pull-status/" in url:
+                _route_json(
+                    route,
+                    {
+                        "status": "pulling",
+                        "percent": 36,
+                        "completed": 2_916_000_000,
+                        "total": 8_100_000_000,
+                        "detail": "Downloading translategemma:12b \u2014 2.9 GB / 8.1 GB (36%)",
+                    },
+                )
+                return
+            route.continue_()
+
+        pull_route_pattern = re.compile(r".*/api/pull-(?:model|status/.+)$")
+        page.route(pull_route_pattern, handle_route)
+
+        try:
+            page.goto(base_url, wait_until="networkidle")
+            page.wait_for_timeout(400)
+
+            # 7. System Setup modal opened from the Home page toolbar
+            page.locator("#toolbar-setup-btn").click()
+            page.wait_for_selector("#setup-wizard", state="visible", timeout=3000)
+            page.wait_for_function(
+                "() => !(document.getElementById('sd-tesseract').textContent || '')"
+                ".includes('Checking')",
+                timeout=10000,
+            )
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(output_dir / "setup_wizard.png"), full_page=True)
+            print("Captured setup_wizard.png")
+
+            # 8. Model downloader reached via the Setup shortcut
+            page.locator("#setup-open-models-btn").click()
+            page.wait_for_selector(
+                "#model-manager-panel", state="visible", timeout=5000
+            )
+            page.wait_for_selector(".model-preset-row", timeout=5000)
+            page.wait_for_timeout(400)
+            dl_btn = page.locator(
+                '.model-download-btn[data-model="translategemma:12b"]'
+            )
+            if dl_btn.count() == 0:
+                dl_btn = page.locator(".model-download-btn").first
+            dl_btn.click()
+            page.wait_for_selector(
+                "#model-pull-progress", state="visible", timeout=5000
+            )
+            page.wait_for_function(
+                "() => (document.getElementById('model-pull-text').textContent || '')"
+                ".includes('%')",
+                timeout=5000,
+            )
+            page.locator("#custom-model-input").evaluate("el => el.blur()")
+            page.wait_for_timeout(350)
+            page.screenshot(
+                path=str(output_dir / "model_downloader.png"), full_page=True
+            )
+            print("Captured model_downloader.png")
+
+            # 9. Translator multi-file queue with one-click merge + Output Name
+            page.unroute(pull_route_pattern)
+            page.goto(base_url, wait_until="networkidle")
+            page.get_by_text("Translator", exact=True).click()
+            page.wait_for_selector("#upload-section", state="visible")
+            page.locator("#translate-model").wait_for(state="visible", timeout=5000)
+            page.locator("#file-input").set_input_files([str(guide_1), str(guide_2)])
+            page.wait_for_selector("#file-queue", state="visible", timeout=5000)
+            page.locator("#source-lang-select").select_option("fr")
+            page.locator("#lang-select").select_option("English")
+            page.locator("#merge-files-checkbox").check()
+            page.wait_for_timeout(450)
+            page.screenshot(
+                path=str(output_dir / "multifile_merge.png"), full_page=True
+            )
+            print("Captured multifile_merge.png")
+
+            # 10. Converter mixed PDF + image merge into one PDF
+            page.locator(".segmented-btn:has-text('Converter')").click()
+            page.wait_for_selector("#converter-controls", state="visible", timeout=5000)
+            page.locator("#file-input").set_input_files([str(survey_1), str(survey_2)])
+            page.wait_for_selector("#file-queue", state="visible", timeout=5000)
+            page.locator("#size-input").fill("2")
+            page.locator("#size-unit").select_option("MB")
+            page.locator("#merge-files-checkbox").check()
+            page.locator("#size-input").evaluate("el => el.blur()")
+            page.wait_for_timeout(450)
+            page.screenshot(
+                path=str(output_dir / "converter_merge.png"), full_page=True
+            )
+            print("Captured converter_merge.png")
+
+            for shot_name in EXTENDED_SHOTS:
+                shot = output_dir / shot_name
+                if shot.is_file():
+                    _frame_ui_card(shot)
+        finally:
+            context.close()
+            browser.close()
+
+
 def compose_cycle_image(output_dir: Path) -> None:
     """Compose a 5-panel translation cycle image from existing screenshots."""
     from PIL import Image, ImageDraw, ImageFont
@@ -822,9 +986,10 @@ def main() -> int:
             wait_for_health(base_url)
             print("Server healthy; capturing workflow screenshots...")
             capture_workflow(base_url, args.output_dir, pdf_path, save_dir)
+            capture_extended_views(base_url, args.output_dir, tmp_root / "fixtures")
             if args.compose_cycle:
                 compose_cycle_image(args.output_dir)
-            print(f"All 6 screenshots saved to {args.output_dir}")
+            print(f"All 10 screenshots saved to {args.output_dir}")
             return 0
         except Exception as exc:
             print(f"Screenshot capture failed: {exc}", file=sys.stderr)

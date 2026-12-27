@@ -42,6 +42,8 @@ from loctran.model_policy import (
     ensure_startup_model,
     estimate_system_ram_gb,
     is_ollama_reachable,
+    list_local_models,
+    normalize_model_tag,
     should_warn_large_model,
 )
 
@@ -1198,9 +1200,12 @@ def _start_ollama_if_needed() -> None:
 
     logger.info("Ollama not detected — starting 'ollama serve'...")
     ollama_was_preexisting = False
+    from loctran.diagnostics import _find_ollama_binary
+
+    ollama_cmd = _find_ollama_binary() or "ollama"
     try:
         _ollama_proc = subprocess.Popen(
-            ["ollama", "serve"],
+            [ollama_cmd, "serve"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -1242,9 +1247,16 @@ def check_ai_engine():
 
     _pull_status["status"] = "ensuring_model"
     _pull_status["detail"] = "Checking models..."
-    startup_state = ensure_startup_model(
-        default_model=SETTINGS.default_model,
+    configured_trans = (
+        getattr(SETTINGS, "translation_model", None) or SETTINGS.default_model
+    )
+    selected_trans = choose_startup_model(
+        estimate_system_ram_gb(),
+        default_model=configured_trans,
         low_resource_model=SETTINGS.low_resource_model,
+    )
+    startup_state = ensure_startup_model(
+        translation_model=selected_trans,
         ocr_model=SETTINGS.ocr_model,
     )
     if startup_state.get("warning"):
@@ -1411,7 +1423,17 @@ async def add_security_headers(request: Request, call_next):
         f"{script_src}"
         "connect-src 'self' ws: wss:;"
     )
+    # Force browsers to revalidate (ETag / Last-Modified) the UI shell and its
+    # script/stylesheet so a stale cached app.js never runs against a newer
+    # index.html after an upgrade.
+    if request.url.path in _REVALIDATE_ASSET_PATHS:
+        response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+_REVALIDATE_ASSET_PATHS: frozenset[str] = frozenset(
+    {"/", "/index.html", "/app.js", "/style.css", "/manifest.json"}
+)
 
 
 # Constants
@@ -1952,6 +1974,66 @@ def get_all_models(role: Optional[str] = None):
         return {"models": []}
 
 
+@app.get("/api/model-catalog")
+def get_model_catalog() -> dict[str, Any]:
+    """Return curated local AI model presets, hardware RAM, and engine status."""
+    from loctran.setup_deps import check_ollama, check_tesseract
+
+    ram_gb = round(estimate_system_ram_gb(), 1)
+    tess = check_tesseract()
+    oll = check_ollama()
+    ollama_running = bool(oll.get("running"))
+    installed_models = list_local_models() if ollama_running else []
+    installed_norm = {normalize_model_tag(m) for m in installed_models}
+
+    preset_defs: list[dict[str, Any]] = [
+        {
+            "name": "translategemma:4b",
+            "model": "translategemma:4b",
+            "role": "translation",
+            "size_label": "~3.3 GB",
+            "min_ram_gb": 6,
+            "recommended": bool(ram_gb < 16.0),
+            "description": "Fast, accurate local translation across 100+ languages",
+        },
+        {
+            "name": "translategemma:12b",
+            "model": "translategemma:12b",
+            "role": "translation",
+            "size_label": "~8.1 GB",
+            "min_ram_gb": 14,
+            "recommended": bool(ram_gb >= 16.0),
+            "description": "Higher-accuracy translation for 16 GB+ RAM machines",
+        },
+        {
+            "name": "glm-ocr:latest",
+            "model": "glm-ocr:latest",
+            "role": "vision",
+            "size_label": "~2.2 GB",
+            "min_ram_gb": 4,
+            "recommended": True,
+            "description": "Vision OCR for complex scans, dense tables, and low contrast",
+        },
+    ]
+
+    presets = [
+        {
+            **item,
+            "installed": normalize_model_tag(str(item["name"])) in installed_norm,
+        }
+        for item in preset_defs
+    ]
+
+    return {
+        "ram_gb": ram_gb,
+        "ollama_running": ollama_running,
+        "tesseract_installed": bool(tess.get("installed")),
+        "tesseract_langs": list(tess.get("langs", [])),
+        "presets": presets,
+        "installed_models": installed_models,
+    }
+
+
 @app.get("/api/ollama-status")
 def get_ollama_status():
     """Return granular Ollama + model readiness for the UI banner."""
@@ -1980,22 +2062,53 @@ async def pull_model_endpoint(request: Request):
     _model_pull_status[model_name] = {
         "status": "pulling",
         "model": model_name,
+        "percent": 0,
+        "completed": 0,
+        "total": 0,
         "detail": f"Pulling {model_name}...",
     }
+
+    def _on_pull_progress(info: dict[str, Any]) -> None:
+        prev = _model_pull_status.get(model_name, {})
+        pct = int(info.get("percent", prev.get("percent", 0)) or 0)
+        comp = int(info.get("completed", prev.get("completed", 0)) or 0)
+        tot = int(info.get("total", prev.get("total", 0)) or 0)
+        _model_pull_status[model_name] = {
+            "status": "pulling",
+            "model": model_name,
+            "percent": max(0, min(100, pct)),
+            "completed": comp,
+            "total": tot,
+            "detail": str(info.get("detail") or f"Pulling {model_name}..."),
+        }
 
     def _do_pull():
         try:
             from loctran.model_policy import pull_model
 
-            ok = pull_model(model_name)
+            if _supports_kwarg(pull_model, "progress_callback"):
+                ok = pull_model(model_name, progress_callback=_on_pull_progress)
+            else:
+                ok = pull_model(model_name)
             if ok:
+                prev_tot = int(
+                    _model_pull_status.get(model_name, {}).get("total", 0) or 0
+                )
                 _model_pull_status[model_name] = {
                     "status": "done",
                     "model": model_name,
+                    "percent": 100,
+                    "completed": prev_tot,
+                    "total": prev_tot,
                     "detail": f"{model_name} ready",
                 }
                 missing = _pull_status.get("missing", "")
-                remaining = [m for m in missing.split(",") if m and m != model_name]
+                norm_target = normalize_model_tag(model_name)
+                remaining = [
+                    m
+                    for m in missing.split(",")
+                    if m and normalize_model_tag(m) != norm_target
+                ]
                 if remaining:
                     _pull_status["missing"] = ",".join(remaining)
                     _pull_status["detail"] = f"Missing: {', '.join(remaining)}"
@@ -2007,12 +2120,14 @@ async def pull_model_endpoint(request: Request):
                 _model_pull_status[model_name] = {
                     "status": "failed",
                     "model": model_name,
+                    "percent": 0,
                     "detail": f"Failed to pull {model_name}",
                 }
         except Exception as exc:
             _model_pull_status[model_name] = {
                 "status": "failed",
                 "model": model_name,
+                "percent": 0,
                 "detail": str(exc),
             }
 
@@ -2054,6 +2169,7 @@ async def setup_install(request: Request):
         install_all,
         install_ollama,
         install_tesseract,
+        install_tesseract_langs,
         pull_models,
     )
 
@@ -2081,6 +2197,7 @@ async def setup_install(request: Request):
         installers = {
             "all": install_all,
             "tesseract": install_tesseract,
+            "tesseract-langs": install_tesseract_langs,
             "ollama": install_ollama,
             "models": pull_models,
         }
@@ -2092,10 +2209,12 @@ async def setup_install(request: Request):
         _setup_progress["running"] = False
         _setup_progress["percent"] = 100
 
-        if result.get("success"):
+        if result.get("success") and component in ("all", "models"):
             _pull_status["status"] = "ready"
             _pull_status["detail"] = "All models ready"
             _pull_status.pop("missing", None)
+        elif result.get("success") and component == "ollama":
+            check_ai_engine()
 
     threading.Thread(target=_run, daemon=True, name="setup-install").start()
     return {"started": True, "component": component}

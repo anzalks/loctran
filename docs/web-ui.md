@@ -46,13 +46,31 @@ The Loctran Web UI provides a local browser workspace served from `127.0.0.1:800
 
 ## Toolbar, Appearance Themes, and Desktop Lifecycle
 
-The 40-pixel top toolbar displays the Loctran vector mark, a live engine status LED paired with a `127.0.0.1 · Local` monospace indicator, a contextual **Translator | Converter** workspace switcher, and a 3-way appearance control:
+The 40-pixel top toolbar displays the Loctran vector mark, a live engine status LED paired with a `127.0.0.1 · Local` monospace indicator, a contextual **Translator | Converter** workspace switcher, a **Setup** button (`#toolbar-setup-btn`) with a dependency status dot, and a 3-way appearance control:
 
 - **Light**: Applies the lavender-stone palette (`#F5F3F7` background, `#FFFFFF` elevated cards, `#241E30` primary ink, `#6B5A8E` muted-purple control accents).
 - **Dark**: Applies the plum-obsidian palette (`#121016` background, `#18151E` and `#201C27` surfaces, `#EAE6F2` primary ink, `#9E8EC2` muted-lavender control accents).
 - **System**: Tracks the operating system `prefers-color-scheme: dark` media query in real time and serves as the initial default.
 
 The appearance control supports WAI-ARIA `radiogroup` keyboard navigation (`ArrowLeft`, `ArrowRight`, `Home`, `End`) and persists your preference in `localStorage` under `loctran-theme`.
+
+Clicking **Setup** (`#toolbar-setup-btn`) opens the System Setup modal immediately on any screen (including the Home landing screen) and re-probes `/api/system-check`, even after you dismiss the initial startup check with **Skip for now** or when all checks already pass. The button shows an amber status dot whenever a dependency is missing, provides a **Manage & Download Models** shortcut into the Translator model manager, and offers one-click installation (`POST /api/setup/install` with live `/api/setup/progress` polling) or copyable manual fallback commands for **Tesseract OCR**, **extra Tesseract language packs** (`tesseract-langs` via `brew install tesseract-lang` on macOS, `apt-get install -y tesseract-ocr-all` on Debian/Ubuntu, `dnf` language packs on Fedora/RHEL, and `pacman -S --noconfirm tesseract-data` on Arch), the **Ollama Runtime** (`brew install --cask ollama` on macOS, `apt`/`dnf`/`pacman` or the official install script on Linux, and `winget install -e --id Ollama.Ollama` or `choco install ollama -y` on Windows), and missing default models with live `MB / GB` and percentage progress.
+
+::::{container} loctran-gallery
+
+:::{container} loctran-shot-card
+![System Setup modal opened from the top toolbar](screenshots/setup_wizard.png)
+
+**System Setup Modal** Open **Setup** from the toolbar at any time to verify or install Tesseract OCR, OCR language packs, the Ollama runtime, and AI models, or launch **Manage & Download Models**.
+:::
+
+:::{container} loctran-shot-card
+![Download Local Models panel streaming a model pull](screenshots/model_downloader.png)
+
+**Download Local Models Panel** Open **Get Models** inside Translator to pull RAM-aware presets (`translategemma:4b`, `translategemma:12b`, `glm-ocr:latest`) or custom Ollama tags with live `MB / GB` and percentage progress.
+:::
+
+::::
 
 When launched via `loctran` (or `loctran serve --desktop`), the browser maintains a `/ws_heartbeat` WebSocket connection with automatic reconnection backoff. Closing all Loctran browser tabs starts a 30-second grace timer (`GRACE_PERIOD = 30`) so page refreshes or running jobs are never interrupted before automatic shutdown. Pass `--no-desktop --no-browser` when running Loctran as a persistent background service or inside Docker.
 
@@ -68,11 +86,29 @@ The **Translator** workspace accepts 1 to 50 `.pdf`, `.jpg`, `.jpeg`, `.png`, an
 - **Merge files into one document (default off)**: Switching this toggle on combines all queued files in exact queue order into a single `<base>_merged/` workspace (`images/slide_1.*` through `images/slide_K.*`) and produces one continuous `<base>_merged.html` report (**View Merged Report**), moving and cleaning up each intermediate document folder incrementally so temporary disk usage stays bounded.
 - **Output Name and non-overwriting `_2` / `_3` increments**: Whenever 1 or more files are queued, an **Output Name** row appears above the start button with a live monospace extension badge (`.html`, `/index.html`, `.pdf`, `.jpg`, `.png`, or `.zip`). When 2 or more files form a numbered sequence sharing a base of at least 3 characters (such as `invoice_01.pdf` and `invoice_02.pdf`), Loctran suggests that shared base (`invoice_batch` or `invoice_merged`), falling back to `<first_stem>_batch` or `<first_stem>_merged` for unrelated filenames. Entering a custom name saves directly under that stem without adding automatic suffixes, and existing folders or files on disk are never overwritten (collisions increment automatically to `_2`, `_3`, and so on).
 
+::::{container} loctran-gallery
+
+:::{container} loctran-shot-card
+![Multi-file queue in Translator with Merge enabled](screenshots/multifile_merge.png)
+
+**Translator Multi-File Merge** Queue 2 to 50 documents, enable **Merge files into one document**, and save under an automatic shared-series **Output Name** (`paris_guide_merged.html`).
+:::
+
+:::{container} loctran-shot-card
+![Multi-file queue in Converter with Merge to PDF enabled](screenshots/converter_merge.png)
+
+**Converter Multi-File PDF Merge** Combine mixed PDFs and images in queue order into a single byte-budget-compressed PDF (`site_survey_merged.pdf`) under your target `MB` or `KB` ceiling.
+:::
+
+::::
+
 ### Language and Model Controls
 
 - **Source Language**: Defaults to `auto` (automatic script and language detection) or accepts 26 explicit ISO language codes (`ar`, `zh-cn`, `zh-tw`, `cs`, `da`, `nl`, `en`, `fi`, `fr`, `de`, `hi`, `id`, `it`, `ja`, `ko`, `nb`, `fa`, `pl`, `pt`, `ru`, `es`, `sv`, `th`, `tr`, `uk`, `vi`). Selecting a known source language skips guessing and loads the matching Tesseract language pack immediately.
 - **Target Language**: Specifies the output language passed to the translation model.
 - **Translation Model**: Lists installed Ollama text and chat models filtered by translation capability, defaulting to `translategemma:4b`.
+- **Get Models (On-Demand Model Downloader)**: Clicking **Get Models** beside **Translation Model** (or when no vision OCR model is installed) toggles the inline **Download Local Models** panel backed by `GET /api/model-catalog` and `POST /api/pull-model`. The panel offers one-click downloads for three RAM-aware curated presets (`translategemma:4b` at ~3.3 GB recommended under 16 GB RAM, `translategemma:12b` at ~8.1 GB recommended on 16 GB+ RAM hosts, and `glm-ocr:latest` at ~2.2 GB for Vision OCR), accepts any custom Ollama model tag (for example, `qwen2.5:7b`), streams live `MB / GB` and percentage progress (`GET /api/pull-status/<model>`), and refreshes and selects the newly pulled checkpoint automatically when complete.
+- **Inline Tesseract & Language-Pack Repair**: If Tesseract is missing, Translator shows an inline **Install Tesseract** banner inside the controls panel. If Tesseract has only English data installed and you select a non-English **Source Language**, Translator displays a one-click **Install Language Packs** action (`tesseract-langs`) so you can install multi-script `.traineddata` packs without leaving the browser.
 - **Use Vision Model for OCR**: Switches extraction from Tesseract to an Ollama vision model. Enable this control for circular seals, decorative calligraphy, handwritten annotations, dense borderless tables, or multi-script scans whose Tesseract `.traineddata` packs are not installed. Switching it on reveals the **OCR Vision Model** dropdown (filtered to vision-capable tags such as `glm-ocr`, `llava`, `minicpm-v`, `pixtral`, `moondream`, and `phi4`) and disables **Start Translation** if no vision model is pulled locally.
 
 ### Live 4-Stage Progress and Cooperative Cancellation

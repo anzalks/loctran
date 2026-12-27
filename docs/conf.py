@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import html
 import importlib.util
 import os
+import re
 import sys
 from pathlib import Path
+from typing import Any
 
 if sys.version_info >= (3, 11):
     import tomllib as _tomllib
@@ -140,3 +143,76 @@ html_logo = "../loctran/server/static/logo.svg"
 html_favicon = "../loctran/server/static/logo-mark.svg"
 html_static_path = ["_static"]
 html_css_files = ["custom.css"]
+
+# Emit empty permalink anchors so no literal pilcrow (U+00B6) or "#" enters
+# heading text, search indexes, copied selections, or link-preview scrapers.
+# custom.css draws the hover "#" marker with a CSS ::after pseudo-element.
+html_permalinks_icon = ""
+
+# OpenGraph, Twitter Card, and meta description tags for link previews.
+SITE_NAME = "Loctran"
+SITE_TITLE = "Loctran: Local Document Translation & Conversion"
+SITE_DESCRIPTION = (
+    "Loctran translates and converts PDFs, scanned images, and text documents "
+    "on local hardware with pypdfium2, Tesseract OCR, and Ollama. Files never "
+    "leave your machine."
+)
+SOCIAL_IMAGE_URL = f"{html_baseurl}_static/logo.png"
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _clean_page_title(raw_title: str | None) -> str:
+    """Return plain heading text without markup, pilcrows, or trailing '#'."""
+    text = html.unescape(_TAG_RE.sub("", raw_title or ""))
+    text = text.replace("\u00b6", "")
+    return " ".join(text.split()).rstrip("#").strip()
+
+
+def _page_url(pagename: str) -> str:
+    """Return the canonical Read the Docs URL for a built page."""
+    if pagename == root_doc:
+        return html_baseurl
+    return f"{html_baseurl}{pagename}.html"
+
+
+def _add_social_metatags(
+    app: Any,
+    pagename: str,
+    templatename: str,
+    context: dict[str, Any],
+    doctree: Any,
+) -> None:
+    """Append escaped description, OpenGraph, and Twitter Card meta tags."""
+    page_title = _clean_page_title(context.get("title"))
+    if pagename == root_doc or not page_title:
+        og_title = SITE_TITLE
+    else:
+        og_title = f"{page_title} | {SITE_NAME}"
+
+    tags = (
+        ("name", "description", SITE_DESCRIPTION),
+        ("property", "og:site_name", SITE_NAME),
+        ("property", "og:title", og_title),
+        ("property", "og:description", SITE_DESCRIPTION),
+        ("property", "og:type", "website"),
+        ("property", "og:url", _page_url(pagename)),
+        ("property", "og:image", SOCIAL_IMAGE_URL),
+        ("property", "og:image:alt", "Loctran logo"),
+        ("name", "twitter:card", "summary"),
+        ("name", "twitter:title", og_title),
+        ("name", "twitter:description", SITE_DESCRIPTION),
+    )
+    rendered = "\n".join(
+        f'<meta {attr}="{html.escape(key, quote=True)}" '
+        f'content="{html.escape(value, quote=True)}" />'
+        for attr, key, value in tags
+    )
+    existing = context.get("metatags") or ""
+    context["metatags"] = f"{existing}\n{rendered}\n" if existing else f"{rendered}\n"
+
+
+def setup(app: Any) -> dict[str, Any]:
+    """Register the link-preview metadata hook."""
+    app.connect("html-page-context", _add_social_metatags)
+    return {"parallel_read_safe": True, "parallel_write_safe": True}

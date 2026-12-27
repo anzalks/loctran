@@ -6,6 +6,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from pathlib import Path
 from urllib.parse import urlparse
 
 from loctran.model_policy import normalize_model_tag
@@ -15,14 +16,79 @@ from loctran.model_policy import normalize_model_tag
 # ---------------------------------------------------------------------------
 
 
+def _find_tesseract_binary() -> str | None:
+    """Locate the Tesseract executable on PATH or common OS install paths."""
+    path = shutil.which("tesseract")
+    if path:
+        return path
+    if sys.platform == "win32":
+        candidates = (
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+            str(
+                Path.home()
+                / "AppData"
+                / "Local"
+                / "Programs"
+                / "Tesseract-OCR"
+                / "tesseract.exe"
+            ),
+        )
+    else:
+        candidates = ("/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract")
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def _find_ollama_binary() -> str | None:
+    """Locate the Ollama executable on PATH or common OS install paths."""
+    path = shutil.which("ollama")
+    if path:
+        return path
+    candidates: tuple[str, ...] = ()
+    if sys.platform == "darwin":
+        candidates = (
+            "/opt/homebrew/bin/ollama",
+            "/usr/local/bin/ollama",
+            "/Applications/Ollama.app/Contents/Resources/ollama",
+        )
+    elif sys.platform.startswith("linux"):
+        candidates = ("/usr/local/bin/ollama", "/usr/bin/ollama")
+    elif sys.platform == "win32":
+        candidates = (
+            str(
+                Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe"
+            ),
+        )
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def list_tesseract_langs() -> list[str]:
+    """Return installed Tesseract language codes, or [] if unavailable."""
+    path = _find_tesseract_binary()
+    if not path:
+        return []
+    try:
+        lang_out = subprocess.check_output(
+            [path, "--list-langs"], stderr=subprocess.STDOUT, text=True
+        )
+        return [
+            ln.strip()
+            for ln in lang_out.splitlines()
+            if ln.strip() and not ln.startswith("List")
+        ]
+    except Exception:
+        return []
+
+
 def _check_tesseract() -> tuple[bool, str]:
     """Return (ok, detail_string)."""
-    path = shutil.which("tesseract")
-    if not path:
-        for candidate in ("/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract"):
-            if os.path.exists(candidate):
-                path = candidate
-                break
+    path = _find_tesseract_binary()
     if not path:
         return (
             False,
@@ -78,8 +144,9 @@ def _check_ollama() -> tuple[bool, str]:
         )
         return False, f"Ollama is not running{target_hint}. Start it with: ollama serve"
     try:
+        ollama_bin = _find_ollama_binary() or "ollama"
         out = subprocess.check_output(
-            ["ollama", "--version"], stderr=subprocess.DEVNULL, text=True
+            [ollama_bin, "--version"], stderr=subprocess.DEVNULL, text=True
         )
         version = out.strip().split()[-1]
         return True, f"{version}  (running)"

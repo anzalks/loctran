@@ -1208,3 +1208,63 @@ class TestLogoGeneratorAndDocs:
         assert not unexpected_urls, (
             f"External URLs found in air-gapped static UI assets: {unexpected_urls}"
         )
+
+    def test_bump_version_update_static_asset_versions_exact_match_only(self, tmp_path):
+        import importlib.util
+        from pathlib import Path
+
+        import pytest
+
+        repo_root = Path(__file__).resolve().parent.parent
+        bump_script = repo_root / "scripts" / "bump_version.py"
+        if not bump_script.is_file():
+            pytest.skip("scripts/bump_version.py not bundled in sdist")
+
+        spec = importlib.util.spec_from_file_location(
+            "bump_version_assets_mod", bump_script
+        )
+        assert spec is not None and spec.loader is not None
+        bump_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bump_mod)
+
+        # 1. Missing index.html -> no-op
+        empty_root = tmp_path / "empty_repo"
+        empty_root.mkdir()
+        assert bump_mod.update_static_asset_versions(empty_root, "0.1.8", "0.1.9") == []
+
+        # 2. Exact old version rotated; 0.1.80 and other *.js?v= assets untouched
+        fake_root = tmp_path / "fake_repo"
+        static_dir = fake_root / "loctran" / "server" / "static"
+        static_dir.mkdir(parents=True)
+        index_html = static_dir / "index.html"
+        original_html = (
+            "<!DOCTYPE html>\n<html><head>\n"
+            '<link rel="stylesheet" href="style.css?v=0.1.8">\n'
+            '<script src="app.js?v=0.1.8" defer></script>\n'
+            '<script src="app.js?v=0.1.80" defer></script>\n'
+            '<script src="vendor.js?v=0.1.8" defer></script>\n'
+            '<link rel="stylesheet" href="theme.css?v=0.1.8">\n'
+            "</head><body></body></html>\n"
+        )
+        index_html.write_text(original_html, encoding="utf-8")
+
+        changed = bump_mod.update_static_asset_versions(fake_root, "0.1.8", "0.1.9")
+        assert changed == [index_html]
+        new_html = index_html.read_text(encoding="utf-8")
+        assert 'href="style.css?v=0.1.9"' in new_html
+        assert 'src="app.js?v=0.1.9"' in new_html
+        assert 'src="app.js?v=0.1.80"' in new_html
+        assert 'src="vendor.js?v=0.1.8"' in new_html
+        assert 'href="theme.css?v=0.1.8"' in new_html
+        assert 'style.css?v=0.1.8"' not in new_html
+
+        # 3. Second run with the same old version -> no-op (already rotated)
+        assert bump_mod.update_static_asset_versions(fake_root, "0.1.8", "0.1.9") == []
+
+        # 4. index.html without any ?v= query string -> no-op, file unchanged
+        plain_html = (
+            '<link rel="stylesheet" href="style.css">\n<script src="app.js"></script>\n'
+        )
+        index_html.write_text(plain_html, encoding="utf-8")
+        assert bump_mod.update_static_asset_versions(fake_root, "0.1.8", "0.1.9") == []
+        assert index_html.read_text(encoding="utf-8") == plain_html
